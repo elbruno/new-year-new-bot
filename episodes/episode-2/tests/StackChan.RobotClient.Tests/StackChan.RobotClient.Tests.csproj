@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <ProjectReference Include="..\..\src\RobotClient\StackChan.RobotClient\StackChan.RobotClient.csproj" />
+    <ProjectReference Include="..\..\src\RobotClient\StackChan.ConsoleDemo\StackChan.ConsoleDemo.csproj" />
+    <ProjectReference Include="..\..\src\RobotHub\StackChan.RobotHub\StackChan.RobotHub.csproj" />
+  </ItemGroup>
+</Project>

@@ -57,6 +57,9 @@ official device and .NET documentation.
 Next up: [Episode 2, Build Its AI Brain with .NET and Aspire](https://developer.microsoft.com/en-us/reactor/events/27762/),
 on December 1, 2026 at 10:00 AM PST / 1:00 PM EST / 6:00 PM UTC.
 
+Explore the [Episode 2 voice and Aspire example](episodes/episode-2/README.md)
+and its [resource hub](episodes/episode-2/LINKS.md).
+
 **Project hub:** [aka.ms/newyearnewbot](https://aka.ms/newyearnewbot)
 
 ## Source file headers
