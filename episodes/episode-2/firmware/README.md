@@ -1,8 +1,11 @@
 # Episode 02 firmware source snapshot
 
-This directory contains a public educational source snapshot updated to the
-0.8.5 implementation. It is not a firmware binary, installer, device identity,
-private archive, or proof of the exact image installed on any robot.
+This directory contains a selective educational source sample checked against
+the private stable 0.8.5 implementation. The Episode 02 microphone capture,
+PCM transfer, playback, conversation visuals, and representative personality
+files were compared with the corresponding stable source. This is not a
+complete firmware source tree, binary, installer, device identity, private
+archive, or proof of the exact image installed on any robot.
 
 ## Assets and build scope
 
@@ -15,7 +18,9 @@ generated firmware binaries into this repository.
 
 This task updates educational source and documentation only. It does not
 rebuild, install, or physically validate firmware. The public .NET sample has
-separate build and test instructions in the Episode 02 README.
+separate build and test instructions in the Episode 02 README. A complete
+reproducible firmware build is not established by this selective source
+sample, especially while required binary asset rights and files are absent.
 
 If preparing a local firmware build, use the Wi-Fi Lab profile and its pinned
 requirements. The default `cores3` profile does not expose the Episode 02

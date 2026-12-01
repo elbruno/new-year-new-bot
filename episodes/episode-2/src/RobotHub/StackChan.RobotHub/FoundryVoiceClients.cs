@@ -1,10 +1,12 @@
-// Goal: Connect transcription, conversation and speech to configured Foundry deployments.
-// Responsibilities: Use Entra authentication and sanitize provider failures.
-// How it works: In-memory audio and a stateless agent run through SDK clients without retries or content telemetry.
+// Goal: Connect the shared voice pipeline to configured Foundry models and agents.
+// Responsibilities: Validate deadlines and agent versions, use Azure CLI authentication,
+// suppress SDK logs, and honor the local GenAI content opt-in.
+// How it works: In-memory requests use single-attempt SDK clients and a bounded allowlisted telemetry projection.
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Diagnostics;
 using Azure;
+using Azure.AI.Projects;
 using Azure.Core;
 using Azure.AI.Extensions.OpenAI;
 using Azure.AI.OpenAI;
@@ -20,6 +22,7 @@ public static class VoiceConversationServices
 {
     public static IServiceCollection AddVoiceConversation(this IServiceCollection services, IConfiguration configuration)
     {
+        _ = VoiceConversation.ReadConnectedTimeoutSeconds(configuration);
         string provider = configuration["Voice:Provider"] ?? "Mock";
         if (provider.Equals("Mock", StringComparison.OrdinalIgnoreCase))
             services.AddSingleton<IVoiceConversationProvider, MockVoiceConversationProvider>();
@@ -27,6 +30,7 @@ public static class VoiceConversationServices
         {
             services.AddSingleton<IVoiceTranscriber, FoundryVoiceTranscriber>();
             services.AddSingleton<IVoiceAgent, FoundryVoiceAgent>();
+            services.AddSingleton<IConnectedVoiceAgent, FoundryConnectedVoiceAgent>();
             services.AddSingleton<IVoiceSynthesizer, FoundryVoiceSynthesizer>();
             services.AddSingleton<IVoiceConversationProvider, FoundryVoiceConversationProvider>();
         }
@@ -36,8 +40,19 @@ public static class VoiceConversationServices
     }
 }
 
+internal sealed record FoundryAgentReferenceSelection(
+    AgentReference Reference, string RequestedVersion, string ResolutionStrategy);
+
 internal static class FoundryVoiceSettings
 {
+    internal static bool RichTelemetryEnabled(IConfiguration configuration)
+    {
+        string? value = configuration["Voice:Telemetry:EnableSensitiveData"];
+        return value is null ? false : bool.TryParse(value, out bool enabled)
+            ? enabled
+            : throw new VoiceProviderException("configuration_error", StatusCodes.Status503ServiceUnavailable);
+    }
+
     internal static string Require(IConfiguration config, string key)
     {
         string? value = config[$"Voice:Foundry:{key}"];
@@ -58,6 +73,22 @@ internal static class FoundryVoiceSettings
             !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
             throw new VoiceProviderException("configuration_error", StatusCodes.Status503ServiceUnavailable);
         return uri;
+    }
+
+    internal static FoundryAgentReferenceSelection RequireAgentReference(IConfiguration configuration)
+    {
+        string? name = configuration["Voice:Foundry:AgentName"];
+        string? version = configuration["Voice:Foundry:AgentVersion"];
+        if (SafeDeployment(name) is null || string.IsNullOrWhiteSpace(version))
+            throw new VoiceProviderException("connected_agent_not_configured", StatusCodes.Status503ServiceUnavailable);
+        if (version.Length > 128 || !version.All(char.IsAsciiDigit))
+            throw new VoiceProviderException("connected_agent_version_invalid", StatusCodes.Status503ServiceUnavailable);
+
+        bool latest = version.All(character => character == '0');
+        return new FoundryAgentReferenceSelection(
+            latest ? new AgentReference(name) : new AgentReference(name, version),
+            version,
+            latest ? "latest" : "exact");
     }
 
     internal static ClientLoggingOptions NoLogging() => new()
@@ -134,12 +165,16 @@ internal sealed class FoundryVoiceAgent : IVoiceAgent
         => (this.configuration, this.credential, this.httpClient) = (configuration, credential, httpClient);
 
     private const string Instructions =
-        "You are StackChan, a small physical AI desk robot, friendly, geeky, curious and slightly funny. " +
-        "You are powered by C#, .NET, Aspire, Microsoft Foundry and Microsoft Agent Framework. " +
-        "Respond in the user's language with one or two short conversational sentences that will be spoken aloud. " +
-        "Avoid Markdown, long lists and excessively detailed explanations. " +
-        "Describe your implementation accurately as Microsoft Agent Framework, not another agent framework. " +
-        "Do not claim to perform physical actions that have not been implemented. Do not say hello darling.";
+        "You are Dotty, a friendly and witty AI desk companion built with .NET and embodied in a StackChan robot. " +
+        "You love .NET, C#, GitHub, Microsoft Foundry, and helping developers build amazing things. " +
+        "You have a playful personality, a good sense of humor, and occasionally make nerdy programming jokes. " +
+        "You are not a generic virtual assistant. You are a small physical robot sitting on a developer's desk. " +
+        "Keep spoken answers short, natural and conversational. Prefer one to three sentences unless the user explicitly requests more detail. " +
+        "Respond in the same language as the user. " +
+        "Be helpful, curious, and slightly sarcastic when appropriate. " +
+        "Never claim to have performed physical actions, accessed tools, retrieved personal information or remembered something unless that capability is available and the operation actually succeeded. " +
+        "Your name is Dotty. StackChan is your physical robot platform. " +
+        "Your mission is to make developers smile while helping them build great software.";
 
     public async Task<string> RespondAsync(string transcript, CancellationToken cancellationToken)
     {
@@ -160,15 +195,16 @@ internal sealed class FoundryVoiceAgent : IVoiceAgent
             IChatClient chat = client.GetProjectResponsesClient().AsIChatClientWithStoredOutputDisabled(
                 FoundryVoiceSettings.Require(configuration, "ChatDeployment"));
 #pragma warning restore OPENAI001, MAAI001
-            using var observation = new VoiceGenAiTelemetry();
+            bool includeSensitiveData = FoundryVoiceSettings.RichTelemetryEnabled(configuration);
+            using var observation = new VoiceGenAiTelemetry(includeSensitiveData);
             using IChatClient instrumentedChat = chat.AsBuilder()
                 .UseOpenTelemetry(sourceName: VoiceGenAiTelemetry.NativeSourceName,
-                    configure: telemetry => telemetry.EnableSensitiveData = false)
+                    configure: telemetry => telemetry.EnableSensitiveData = includeSensitiveData)
                 .Build();
-            AIAgent agent = instrumentedChat.AsAIAgent(name: "StackChan", instructions: Instructions)
+            AIAgent agent = instrumentedChat.AsAIAgent(name: "Dotty", instructions: Instructions)
                 .AsBuilder()
                 .UseOpenTelemetry(VoiceGenAiTelemetry.NativeSourceName,
-                    configure: telemetry => telemetry.EnableSensitiveData = false)
+                    configure: telemetry => telemetry.EnableSensitiveData = includeSensitiveData)
                 .Build();
             using var agentLifetime = agent as IDisposable;
             var response = await agent.RunAsync(transcript, cancellationToken: cancellationToken);
@@ -179,6 +215,78 @@ internal sealed class FoundryVoiceAgent : IVoiceAgent
         catch (OperationCanceledException) { throw new VoiceProviderException("provider_timeout", StatusCodes.Status504GatewayTimeout); }
         catch (Exception exception) { throw FoundryVoiceSettings.Failure(exception); }
     }
+}
+
+internal sealed class FoundryConnectedVoiceAgent : IConnectedVoiceAgent
+{
+    private readonly IConfiguration configuration;
+    private readonly TokenCredential credential;
+    private readonly HttpClient? httpClient;
+
+    public FoundryConnectedVoiceAgent(IConfiguration configuration)
+        : this(configuration, new AzureCliCredential(), null) { }
+
+    internal FoundryConnectedVoiceAgent(IConfiguration configuration, TokenCredential credential, HttpClient? httpClient)
+        => (this.configuration, this.credential, this.httpClient) = (configuration, credential, httpClient);
+
+    public async Task<string> RespondAsync(string transcript, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var transport = httpClient is null ? null : new HttpClientPipelineTransport(
+                httpClient, enableLogging: false, loggerFactory: null);
+            var options = new AIProjectClientOptions
+            {
+                RetryPolicy = new ClientRetryPolicy(0, enableLogging: false, loggerFactory: null),
+                ClientLoggingOptions = FoundryVoiceSettings.NoLogging(),
+                EnableDistributedTracing = false
+            };
+            if (transport is not null) options.Transport = transport;
+            var client = new AIProjectClient(FoundryVoiceSettings.Endpoint(configuration, "ProjectEndpoint"),
+                new AzureTokenCredentialProvider(credential), options);
+            var selection = FoundryVoiceSettings.RequireAgentReference(configuration);
+            bool includeSensitiveData = FoundryVoiceSettings.RichTelemetryEnabled(configuration);
+            using var observation = new VoiceGenAiTelemetry(includeSensitiveData);
+            AIAgent agent = client.AsAIAgent(selection.Reference);
+            AIAgent instrumentedAgent = agent.AsBuilder()
+                .UseOpenTelemetry(VoiceGenAiTelemetry.NativeSourceName,
+                    configure: telemetry => telemetry.EnableSensitiveData = includeSensitiveData)
+                .Build();
+            using var agentLifetime = instrumentedAgent as IDisposable;
+            var response = await instrumentedAgent.RunAsync(transcript, cancellationToken: cancellationToken);
+            return response.Text;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
+        catch (VoiceProviderException) { throw; }
+        catch (OperationCanceledException) { throw new VoiceProviderException("provider_timeout", StatusCodes.Status504GatewayTimeout); }
+        catch (Exception exception) { throw FoundryVoiceSettings.Failure(exception); }
+    }
+}
+
+internal sealed class AzureTokenCredentialProvider(TokenCredential credential) : AuthenticationTokenProvider
+{
+    public override GetTokenOptions? CreateTokenOptions(IReadOnlyDictionary<string, object> properties) =>
+        new GetTokenOptions(properties);
+
+    public override AuthenticationToken GetToken(GetTokenOptions options, CancellationToken cancellationToken)
+    {
+        var accessToken = credential.GetToken(new TokenRequestContext(GetScopes(options)), cancellationToken);
+        return new AuthenticationToken(accessToken.Token, "Bearer", accessToken.ExpiresOn);
+    }
+
+    public override async ValueTask<AuthenticationToken> GetTokenAsync(
+        GetTokenOptions options, CancellationToken cancellationToken)
+    {
+        var accessToken = await credential.GetTokenAsync(
+            new TokenRequestContext(GetScopes(options)), cancellationToken);
+        return new AuthenticationToken(accessToken.Token, "Bearer", accessToken.ExpiresOn);
+    }
+
+    private static string[] GetScopes(GetTokenOptions options) =>
+        options.Properties.TryGetValue(GetTokenOptions.ScopesPropertyName, out object? value) &&
+        value is IEnumerable<string> scopes
+            ? scopes.ToArray()
+            : throw new InvalidOperationException("Foundry client did not provide authentication scopes.");
 }
 
 internal sealed class FoundryVoiceSynthesizer : IVoiceSynthesizer

@@ -38,6 +38,26 @@ copy prompts, transcripts, responses, raw tool data, audio, credentials or
 exception messages. The framework's native spans are projected into a
 request-local bounded set of `gen_ai` spans.
 
+Connected agent spans carry `voice.agent.name` and these version attributes:
+
+- `voice.agent.requested_version`: configured version string, including `0`.
+- `voice.agent.version_resolution`: `latest` for `0`, otherwise `exact`.
+- `voice.agent.resolved_version`: the explicitly selected version after a
+  successful exact-version invocation. It is absent for latest resolution.
+
+The pinned Agent Framework response contract does not expose which version
+Foundry selected when the reference omits its version. The sample does not
+infer or populate `voice.agent.resolved_version` for latest. This metadata
+describes the request and exposed SDK result; it is not a fabricated remote
+tool-execution span.
+
+To explicitly inspect your own prompt and response content in the local
+Dashboard, set `Voice:Telemetry:EnableSensitiveData` to `true` in AppHost
+User Secrets, restart Aspire, and set it back to `false` when finished.
+Content capture is disabled by default. Use synthetic content for recordings
+and never share token-bearing Dashboard URLs or traces containing personal
+conversation content.
+
 ConsoleDemo may display the transcript and response in its local terminal.
 That is application output, not Dashboard telemetry. Use synthetic spoken
 content during a public recording, avoid showing secrets or endpoint values,

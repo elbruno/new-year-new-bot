@@ -54,11 +54,28 @@ or the [Microsoft Reactor livestream](https://www.youtube.com/watch?v=L-zaWiyjDE
 The episode resource page links to the source projects, build instructions, and
 official device and .NET documentation.
 
-Next up: [Episode 2, Build Its AI Brain with .NET and Aspire](https://developer.microsoft.com/en-us/reactor/events/27762/),
-on December 1, 2026 at 10:00 AM PST / 1:00 PM EST / 6:00 PM UTC.
+## New Year, New Bot - Episode 2
 
-Explore the [Episode 2 voice and Aspire example](episodes/episode-2/README.md)
-and its [resource hub](episodes/episode-2/LINKS.md).
+**Build Its AI Brain with .NET and Aspire** was delivered on December 1, 2026.
+The session covered StackChan audio, Smart Capture, personality, .NET and
+Aspire, Microsoft Agent Framework, Dotty Classic and Dotty Connected, Foundry
+Web Search through the remote agent, and GenAI observability.
+
+- [Episode 2 code and quickstart](episodes/episode-2/README.md)
+- [Episode 2 resource hub](episodes/episode-2/LINKS.md)
+- [Microsoft Reactor recording](https://www.youtube.com/watch?v=irya-9K08Po)
+
+## New Year, New Bot - Episode 3
+
+**Give Your Bot an Agentic Brain** is the next session on December 8, 2026 at
+10:00 AM PST / 1:00 PM EST / 6:00 PM UTC / 7:00 PM CET.
+
+- [Register with Microsoft Reactor](https://developer.microsoft.com/en-us/reactor/events/27763/)
+- [Episode 3 learning resources](episodes/episode-3/README.md)
+
+Episode 3 will explore tools, specialized agents, MCP, the GitHub Copilot SDK,
+and developer workflows. These are upcoming topics, not implemented
+capabilities claimed by the current public sample.
 
 **Project hub:** [aka.ms/newyearnewbot](https://aka.ms/newyearnewbot)
 

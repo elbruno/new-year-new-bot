@@ -1,56 +1,111 @@
-# Microsoft Agent Framework
+# Dotty and Microsoft Agent Framework
 
-The Foundry voice path builds an `IChatClient` for the configured Responses
-deployment, adapts it to an `AIAgent`, and invokes one independent run for the
-current transcript. The agent implementation is in
-[`FoundryVoiceClients.cs`](../src/RobotHub/StackChan.RobotHub/FoundryVoiceClients.cs).
+Episode 02 demonstrates two agent construction paths in one voice pipeline.
+Both receive the transcript produced by Foundry speech-to-text. Both return
+text to the same optional Foundry text-to-speech client.
+
+```mermaid
+flowchart TD
+    Transcript[Recognized transcript] --> Select{Requested mode}
+    Select --> Classic[Dotty Classic]
+    Select --> Connected[Dotty Connected]
+    Classic --> Local[Local AIAgent with model and prompt]
+    Local --> ClassicResult[Agent response]
+    Connected --> Reference[Configured AgentReference]
+    Reference --> Remote[Existing Foundry Prompt Agent]
+    Remote --> ConnectedResult[Agent response]
+    ClassicResult --> Shared[Shared response and optional TTS]
+    ConnectedResult --> Shared
+```
+
+The sample targets the pinned Microsoft Agent Framework packages in the
+Episode 02 project. The source and synthetic tests are the runnable examples.
+See the focused [Dotty Classic tutorial](dotty-classic.md),
+[Dotty Connected tutorial](dotty-connected.md), and
+[Foundry Agent setup](foundry-agent-setup.md).
+
+## Dotty Classic
+
+Classic constructs an in-process `AIAgent` using the Foundry project client,
+the configured chat deployment, and the sample's documented instructions.
+It does not use a remote Prompt Agent or remote toolbox.
 
 ```csharp
 IChatClient chat = client.GetProjectResponsesClient()
     .AsIChatClientWithStoredOutputDisabled(chatDeployment);
-
-AIAgent agent = chat.AsAIAgent(
-    name: "StackChan",
-    instructions: Instructions);
-
-var response = await agent.RunAsync(
-    transcript,
-    cancellationToken: cancellationToken);
+AIAgent agent = chat.AsAIAgent(name: "Dotty", instructions: Instructions);
+var response = await agent.RunAsync(transcript, cancellationToken: cancellationToken);
 ```
 
-The actual code also applies OpenTelemetry middleware with sensitive-data
-capture disabled and disposes request-local clients and the agent.
+The implementation is in
+[FoundryVoiceClients.cs](../src/RobotHub/StackChan.RobotHub/FoundryVoiceClients.cs).
+The approved prompt snapshot is
+[system-prompt-v01.md](agents/dotty-classic/system-prompt-v01.md).
 
-## Instructions and identity
+## Dotty Connected
 
-The current prompt asks for short, spoken responses in the user's language,
-accurate descriptions of the implementation, and no claims about physical
-actions that have not been implemented. It is a prompt, not an authorization
-boundary.
+Connected references an existing Foundry Prompt Agent. Its model,
+instructions, and configured tools remain managed in the Foundry project.
+The sample does not recreate the agent, duplicate its Web Search tool, or
+fall back to Classic or Mock if configuration or invocation fails.
 
-The approved assistant name is **Dotty - Your .NET AI Desk Companion**.
-StackChan is the physical robot platform. This public sample's agent code
-still uses the historical display/name value `"StackChan"` and historical
-instructions, so this documentation does not imply that the implementation
-has been renamed or that it already uses Dotty branding. Dotty Connected is a
-planned next evolution, not implemented here.
+```csharp
+var reference = version == 0
+    ? new AgentReference(agentName)
+    : new AgentReference(agentName, version.ToString(CultureInfo.InvariantCulture));
+var agent = projectClient.AsAIAgent(reference);
+var response = await agent.RunAsync(transcript, cancellationToken);
+```
 
-## Configuration and turn scope
+The version is read from Aspire configuration, validated as a non-negative
+integer, and preserved as a string for the SDK reference. Version `0` omits
+the version argument so Foundry resolves latest. A positive integer requests
+that exact version. An unavailable explicit version is an error, never a
+latest-version fallback.
 
-The public AppHost passes the Foundry project endpoint and chat deployment to
-RobotHub. `FoundryVoiceAgent` uses `AzureCliCredential`, disables SDK message
-logging and SDK retries, disables provider distributed tracing, and requests
-stored output disabled. The endpoint and deployment are configuration, not
-hard-coded source values.
+The current SDK response contract does not expose the resolved version when
+latest is requested. Telemetry records the requested value and resolution
+strategy, and records the actual resolved version only when the service
+provides it. The sample does not infer a resolved version.
 
-The provider constructs a new agent for each `RespondAsync` call and invokes
-`RunAsync` without a shared `AgentSession`. Each physical Long Press is a
-separate turn; this sample has no persistent memory, conversation history,
-tools, MCP integration, or multi-agent orchestration.
+See the implementation in
+[FoundryVoiceClients.cs](../src/RobotHub/StackChan.RobotHub/FoundryVoiceClients.cs)
+and the versioned prompt snapshot at
+[system-prompt-v04.md](agents/dotty-connected/system-prompt-v04.md).
 
-`Microsoft.Extensions.AI` is used for `IChatClient` and its OpenTelemetry
-middleware. `VoiceGenAiTelemetry` projects a bounded set of safe framework
-observations into the sample's public telemetry source.
+## Shared voice pipeline
 
-See [Aspire configuration](aspire-architecture.md) and
-[observability](observability.md).
+`VoiceConversation` accepts the selected mode and a WAV request from
+RobotClient. `FoundryVoiceConversationProvider` performs transcription,
+invokes the selected agent, optionally synthesizes the response, and returns
+the same response shape for both modes. The ConsoleDemo applies a 30-second
+Classic or 45-second Connected deadline, with a client timeout margin.
+Cancellation stops local waiting and is propagated through the request; it
+does not guarantee provider-side work has stopped.
+
+```mermaid
+flowchart TD
+    Robot[StackChan microphone] --> PCM[PCM download]
+    PCM --> Encode[RobotClient WAV encoding]
+    Encode --> Endpoint[RobotHub voice endpoint]
+    Endpoint --> STT[Foundry speech-to-text]
+    STT --> Agent[Classic or Connected agent]
+    Agent --> TTS[Optional shared text-to-speech]
+    TTS --> Upload[HTTP audio upload]
+    Upload --> Speaker[StackChan speaker]
+```
+
+## Mock mode
+
+Mock is selected by default and is distinct from real Foundry execution. Its
+synthetic transcript and response are visibly identified and make no provider
+calls. Connected mode cannot silently return Mock output. Mock can validate
+the request path without an Azure sign-in, model deployment, or Foundry agent.
+
+## Source map
+
+- [Foundry client construction and agent invocation](../src/RobotHub/StackChan.RobotHub/FoundryVoiceClients.cs)
+- [Provider selection, deadlines, and telemetry](../src/RobotHub/StackChan.RobotHub/FoundryVoiceConversationProvider.cs)
+- [Conversation endpoint](../src/RobotHub/StackChan.RobotHub/VoiceConversation.cs)
+- [Agent and mode tests](../tests/StackChan.RobotClient.Tests/FoundryVoiceConversationTests.cs)
+- [Configuration and Aspire parameters](../src/StackChan.AppHost/AppHost.cs)

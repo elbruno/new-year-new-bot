@@ -1,46 +1,54 @@
-# Episode 02 resource hub
+# Episode 02: links and resources
 
-## Series
+**Build Its AI Brain with .NET and Aspire**<br>
+December 1, 2026
 
-- Official series: https://developer.microsoft.com/en-us/reactor/series/s-1734/
-- Episode 02 event: https://developer.microsoft.com/en-us/reactor/events/27762/
-- Registration: https://aka.ms/newyearnewbot
-- Episode 01 public materials: https://github.com/elbruno/new-year-new-bot/tree/main/episodes/episode-1
+## Session
 
-## Episode 02 documentation
+- [Microsoft Reactor event and registration](https://developer.microsoft.com/en-us/reactor/events/27762/)
+- [Microsoft Reactor recording](https://www.youtube.com/watch?v=irya-9K08Po)
+- [New Year, New Bot series](https://developer.microsoft.com/en-us/reactor/series/s-1734/)
 
-- Overview and quickstart: https://github.com/elbruno/new-year-new-bot/tree/feature/episode-02-voice-aspire/episodes/episode-2
-- Audio capture: https://github.com/elbruno/new-year-new-bot/blob/feature/episode-02-voice-aspire/episodes/episode-2/docs/audio-capture.md
-- Audio playback: https://github.com/elbruno/new-year-new-bot/blob/feature/episode-02-voice-aspire/episodes/episode-2/docs/audio-playback.md
-- Audio assets and redistribution: https://github.com/elbruno/new-year-new-bot/blob/feature/episode-02-voice-aspire/episodes/episode-2/docs/audio-assets.md
-- Voice pipeline: https://github.com/elbruno/new-year-new-bot/blob/feature/episode-02-voice-aspire/episodes/episode-2/docs/voice-pipeline.md
-- Microsoft Agent Framework: https://github.com/elbruno/new-year-new-bot/blob/feature/episode-02-voice-aspire/episodes/episode-2/docs/agent-framework.md
-- Aspire architecture: https://github.com/elbruno/new-year-new-bot/blob/feature/episode-02-voice-aspire/episodes/episode-2/docs/aspire-architecture.md
-- Observability: https://github.com/elbruno/new-year-new-bot/blob/feature/episode-02-voice-aspire/episodes/episode-2/docs/observability.md
-- Firmware HTTP API: https://github.com/elbruno/new-year-new-bot/blob/feature/episode-02-voice-aspire/episodes/episode-2/docs/firmware-http-api.md
-- Demo Code Map: https://github.com/elbruno/new-year-new-bot/blob/feature/episode-02-voice-aspire/episodes/episode-2/docs/demo-code-map.md
+## Episode resources
 
-## Public source code
+- [Overview and quickstart](README.md)
+- [Audio capture](docs/audio-capture.md)
+- [Audio playback](docs/audio-playback.md)
+- [Audio and avatar assets](docs/audio-assets.md)
+- [Voice pipeline](docs/voice-pipeline.md)
+- [Microsoft Agent Framework overview](docs/agent-framework.md)
+- [Dotty Classic tutorial](docs/dotty-classic.md)
+- [Dotty Connected tutorial](docs/dotty-connected.md)
+- [Foundry Prompt Agent setup tutorial](docs/foundry-agent-setup.md)
+- [Versioned prompt snapshots](docs/agents/README.md)
+- [Aspire architecture](docs/aspire-architecture.md)
+- [Observability and telemetry privacy](docs/observability.md)
+- [Firmware HTTP API](docs/firmware-http-api.md)
+- [Demo Code Map](docs/demo-code-map.md)
 
-- Firmware source: https://github.com/elbruno/new-year-new-bot/tree/feature/episode-02-voice-aspire/episodes/episode-2/firmware/usb-avatar
-- RobotClient and ConsoleDemo: https://github.com/elbruno/new-year-new-bot/tree/feature/episode-02-voice-aspire/episodes/episode-2/src/RobotClient
-- RobotHub: https://github.com/elbruno/new-year-new-bot/tree/feature/episode-02-voice-aspire/episodes/episode-2/src/RobotHub
-- Aspire AppHost: https://github.com/elbruno/new-year-new-bot/blob/feature/episode-02-voice-aspire/episodes/episode-2/src/StackChan.AppHost/AppHost.cs
-- Existing draft PR: https://github.com/elbruno/new-year-new-bot/pull/8
+## Source
 
-## Hardware and Microsoft documentation
+- [Firmware educational subset](firmware/usb-avatar/)
+- [RobotClient and ConsoleDemo](src/RobotClient/)
+- [RobotHub](src/RobotHub/)
+- [Aspire AppHost](src/StackChan.AppHost/AppHost.cs)
+- [Focused tests](tests/StackChan.RobotClient.Tests/)
+- [Agent configuration helper](scripts/Set-Episode2Agent.ps1)
 
-- M5Stack StackChan: https://docs.m5stack.com/en/StackChan/?utm_source=new_year_new_bot&utm_medium=referral&utm_campaign=series_2026&utm_content=stackchan_docs
-- Microsoft Foundry: https://learn.microsoft.com/azure/foundry/
-- Azure OpenAI speech-to-text quickstart: https://learn.microsoft.com/azure/foundry/openai/whisper-quickstart
-- Azure OpenAI audio capabilities: https://learn.microsoft.com/azure/ai-foundry/openai/concepts/audio
-- Microsoft Agent Framework overview: https://learn.microsoft.com/agent-framework/overview/
-- .NET Aspire: https://aspire.dev/
-- Aspire CLI installation: https://aspire.dev/get-started/install-cli/
-- OpenTelemetry: https://opentelemetry.io/docs/
+## Official technical references
 
-## Presentation and recording
+- [Microsoft Agent Framework overview](https://learn.microsoft.com/en-us/agent-framework/overview/)
+- [Foundry agents with Microsoft Agent Framework](https://learn.microsoft.com/en-us/agent-framework/integrations/by-component/agent-services/foundry)
+- [Microsoft Foundry](https://learn.microsoft.com/en-us/azure/foundry/)
+- [Foundry Web Search tool](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/tools/web-search)
+- [Foundry audio concepts](https://learn.microsoft.com/en-us/azure/ai-foundry/openai/concepts/audio)
+- [.NET Aspire](https://aspire.dev/)
+- [Aspire CLI installation](https://aspire.dev/get-started/install-cli/)
+- [OpenTelemetry](https://opentelemetry.io/docs/)
+- [M5Stack StackChan](https://docs.m5stack.com/en/StackChan/?utm_source=new_year_new_bot&utm_medium=referral&utm_campaign=series_2026&utm_content=stackchan_docs)
 
-Presentation: reserved for publication after the session.
+## Earlier and next sessions
 
-Recording: reserved for the confirmed recording URL.
+- [Episode 01 resources](../episode-1/README.md)
+- [Episode 03: Give Your Bot an Agentic Brain](../episode-3/README.md)
+- [Episode 03 registration](https://developer.microsoft.com/en-us/reactor/events/27763/)

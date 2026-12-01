@@ -9,7 +9,7 @@ flowchart TD
     AppHost --> Console[consoledemo native terminal]
     Console -->|WithReference and backend URL| Hub
     Console -->|local network HTTP| Robot[StackChan]
-    Hub -->|configured provider only| Foundry[Microsoft Foundry]
+    Hub -->|STT, selected agent, optional TTS| Foundry[Microsoft Foundry]
     AppHost --> Dashboard[Aspire Dashboard]
     Hub -. telemetry .-> Dashboard
     Console -. telemetry .-> Dashboard
@@ -28,11 +28,25 @@ application.
 ## Configuration
 
 The AppHost reads local User Secrets, environment variables, and command-line
-configuration. `voice-provider` defaults to `Mock`; `Foundry` requires
-project, chat, audio and transcription settings. TTS is optional. The robot
-address is a local secret passed to ConsoleDemo as `ROBOT_IP`. The backend
-endpoint is passed through Aspire resource discovery rather than a hard-coded
-URL.
+configuration. `voice-provider` defaults to `Mock`; `Foundry` requires a
+project endpoint, chat deployment, audio endpoint, and transcription
+deployment. TTS is optional. It exposes the optional
+`foundry-agent-name` and `foundry-agent-version` parameters to RobotHub.
+ConsoleDemo selects only the mode; RobotHub owns Foundry calls. The connected
+timeout is 45 seconds and Classic uses 30 seconds. The robot address is a
+local secret passed to ConsoleDemo as `ROBOT_IP`. The backend endpoint is
+passed through Aspire resource discovery rather than a hard-coded URL.
+
+The agent version is a string. `0` omits the version from the Foundry
+`AgentReference` and asks Foundry to resolve latest. A positive integer
+selects that exact version. Invalid values return an actionable diagnostic.
+An unavailable explicit version does not fall back to latest.
+
+GenAI message-content capture is disabled by default. Local developers may
+explicitly opt in with `Voice:Telemetry:EnableSensitiveData=true` in AppHost
+User Secrets to inspect their own prompt and response content in the local
+Dashboard. Disable the setting after inspection. Never commit User Secrets or
+share a token-bearing Dashboard URL.
 
 Use User Secrets for local values. Do not commit credentials, private
 addresses, actual deployment endpoints, or a token-bearing Dashboard URL.

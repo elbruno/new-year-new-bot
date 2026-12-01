@@ -29,6 +29,9 @@ public static class VoiceErrors
         "authentication_failed" => "Check the existing Azure sign-in and deployment permissions.",
         "rate_limited" => "The provider is rate limited. Wait before starting another turn.",
         "provider_timeout" => "Processing timed out. It was not automatically retried.",
+        "connected_agent_requires_foundry" => "Dotty Connected requires Voice:Provider=Foundry. Select Foundry in the existing AppHost configuration and restart Aspire.",
+        "connected_agent_not_configured" => "Dotty Connected needs a Foundry agent name and version. Run scripts\\Set-Episode2Agent.ps1, then restart Aspire.",
+        "connected_agent_version_invalid" => "Foundry Agent Version must be a non-negative integer. Use 0 for the latest agent version, or a positive value to pin an exact version.",
         "configuration_error" or "tts_configuration_error" => "Check the existing backend Foundry configuration.",
         "invalid_speech_text" => "There is no text available to synthesize.",
         "provider_error" => "The provider failed. This turn was not automatically retried.",
@@ -40,6 +43,7 @@ public static class VoiceErrors
         "incomplete_speech_audio" or "malformed_speech_wav" or "invalid_speech_audio" or
         "unsupported_speech_format" or "empty_transcription" or "empty_agent_response" or
         "authentication_failed" or "rate_limited" or "provider_timeout" or
+        "connected_agent_requires_foundry" or "connected_agent_not_configured" or "connected_agent_version_invalid" or
         "configuration_error" or "tts_configuration_error" or "invalid_speech_text" or "provider_error"
         ? code : "unknown_error";
 

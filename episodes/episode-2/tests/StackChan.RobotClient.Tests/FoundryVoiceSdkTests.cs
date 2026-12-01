@@ -209,8 +209,10 @@ public sealed class FoundryVoiceSdkTests
         Assert.Equal(1, handler.Calls);
     }
 
-    [Fact]
-    public async Task AgentUsesStatelessResponseWithStorageDisabled()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AgentUsesStatelessResponseWithConfiguredTelemetryContent(bool includeSensitiveData)
     {
         var exported = new List<Activity>();
         var metrics = new List<(string Name, string[] Tags)>();
@@ -240,7 +242,9 @@ public sealed class FoundryVoiceSdkTests
                 """);
         });
         using var http = new HttpClient(handler);
-        var client = new FoundryVoiceAgent(Config(), new FakeCredential(), http);
+        var config = Config();
+        config["Voice:Telemetry:EnableSensitiveData"] = includeSensitiveData.ToString();
+        var client = new FoundryVoiceAgent(config, new FakeCredential(), http);
         Assert.Equal("Ready to debug!", await client.RespondAsync("synthetic transcript", CancellationToken.None));
         Assert.Equal(1, handler.Calls);
         var genAi = exported.Where(activity => activity.Source.Name == VoiceGenAiTelemetry.SourceName).ToArray();
@@ -251,12 +255,27 @@ public sealed class FoundryVoiceSdkTests
         Assert.Equal("fake", chat.GetTagItem("gen_ai.response.model"));
         Assert.Equal(12L, chat.GetTagItem("gen_ai.usage.input_tokens"));
         Assert.Equal(5L, chat.GetTagItem("gen_ai.usage.output_tokens"));
+        if (includeSensitiveData)
+        {
+            Assert.Contains("synthetic transcript", Assert.IsType<string>(chat.GetTagItem("gen_ai.input.messages")));
+            Assert.Contains("Ready to debug", Assert.IsType<string>(chat.GetTagItem("gen_ai.output.messages")));
+            Assert.Contains("You are Dotty", Assert.IsType<string>(chat.GetTagItem("gen_ai.system_instructions")));
+        }
+        else
+        {
+            Assert.Null(chat.GetTagItem("gen_ai.input.messages"));
+            Assert.Null(chat.GetTagItem("gen_ai.output.messages"));
+            Assert.Null(chat.GetTagItem("gen_ai.system_instructions"));
+        }
         Assert.All(genAi, span =>
         {
             Assert.Empty(span.Events);
             Assert.True(span.Duration >= TimeSpan.Zero);
-            Assert.DoesNotContain("synthetic transcript", string.Join(",", span.TagObjects));
-            Assert.DoesNotContain("Ready to debug", string.Join(",", span.TagObjects));
+            if (!includeSensitiveData)
+            {
+                Assert.DoesNotContain("synthetic transcript", string.Join(",", span.TagObjects));
+                Assert.DoesNotContain("Ready to debug", string.Join(",", span.TagObjects));
+            }
         });
         Assert.True(meter.ForceFlush());
         Assert.Contains(metrics, metric => metric.Name == "gen_ai.client.operation.duration");
@@ -264,6 +283,116 @@ public sealed class FoundryVoiceSdkTests
         Assert.All(metrics.Where(metric => metric.Name.StartsWith("gen_ai.", StringComparison.Ordinal)),
             metric => Assert.All(metric.Tags,
                 tag => Assert.Contains(tag, new[] { "gen_ai.operation.name", "gen_ai.token.type" })));
+    }
+
+    [Theory]
+    [InlineData(false, "4")]
+    [InlineData(true, "4")]
+    [InlineData(false, "0")]
+    [InlineData(true, "0")]
+    public async Task ConnectedAgentUsesTheConfiguredReferenceAndRemoteDefinition(
+        bool includeSensitiveData, string requestedVersion)
+    {
+        string? requestBody = null;
+        var exported = new List<Activity>();
+        using var tracer = Sdk.CreateTracerProviderBuilder()
+            .AddSource(VoiceGenAiTelemetry.SourceName)
+            .AddProcessor(new SimpleActivityExportProcessor(new SpanExporter(exported))).Build();
+        var handler = new Handler(async request =>
+        {
+            Assert.EndsWith("/openai/v1/responses", request.RequestUri!.AbsolutePath);
+            requestBody = await request.Content!.ReadAsStringAsync();
+            return JsonResponse("""
+                {"id":"resp_connected","object":"response","created_at":1798000000,"status":"completed",
+                 "model":"test-model","usage":{"input_tokens":8,"output_tokens":4,"total_tokens":12},
+                 "output":[{"type":"message","id":"msg_connected",
+                 "role":"assistant","status":"completed","content":[{"type":"output_text",
+                 "text":"A synthetic connected response.","annotations":[]}]}]}
+                """);
+        });
+        using var http = new HttpClient(handler);
+        var config = Config();
+        config["Voice:Foundry:AgentName"] = "sample-agent";
+        config["Voice:Foundry:AgentVersion"] = requestedVersion;
+        config["Voice:Telemetry:EnableSensitiveData"] = includeSensitiveData.ToString();
+        var credential = new FakeCredential();
+        var agent = new FoundryConnectedVoiceAgent(config, credential, http);
+
+        Assert.Equal("A synthetic connected response.",
+            await agent.RespondAsync("synthetic current-weather question", CancellationToken.None));
+
+        using var request = JsonDocument.Parse(requestBody!);
+        Assert.Contains("sample-agent", request.RootElement.GetRawText());
+        if (requestedVersion == "0")
+            Assert.DoesNotContain("\"version\"", request.RootElement.GetRawText());
+        else
+            Assert.Contains($"\"version\":\"{requestedVersion}\"", request.RootElement.GetRawText());
+        Assert.DoesNotContain("instructions", request.RootElement.GetRawText(), StringComparison.OrdinalIgnoreCase);
+        Assert.False(request.RootElement.TryGetProperty("tools", out _));
+        Assert.Equal(1, handler.Calls);
+        Assert.NotEmpty(credential.RequestedScopes);
+        Assert.Contains(exported, span => span.GetTagItem("gen_ai.usage.input_tokens") is long count && count == 8);
+        Assert.Contains(exported, span => span.GetTagItem("gen_ai.usage.output_tokens") is long count && count == 4);
+        if (includeSensitiveData)
+        {
+            Assert.Contains(exported, span =>
+                (span.GetTagItem("gen_ai.input.messages") as string)?.Contains("synthetic current-weather", StringComparison.Ordinal) == true);
+            Assert.Contains(exported, span =>
+                (span.GetTagItem("gen_ai.output.messages") as string)?.Contains("A synthetic connected response", StringComparison.Ordinal) == true);
+            Assert.All(exported, span => Assert.Null(span.GetTagItem("gen_ai.system_instructions")));
+        }
+        else
+            Assert.All(exported, span =>
+            {
+                Assert.Null(span.GetTagItem("gen_ai.input.messages"));
+                Assert.Null(span.GetTagItem("gen_ai.output.messages"));
+                Assert.Null(span.GetTagItem("gen_ai.system_instructions"));
+            });
+    }
+
+    [Fact]
+    public async Task ExplicitAgentVersionFailureDoesNotRetryOrResolveLatest()
+    {
+        string? requestBody = null;
+        var handler = new Handler(async request =>
+        {
+            requestBody = await request.Content!.ReadAsStringAsync();
+            return new HttpResponseMessage(HttpStatusCode.NotFound)
+            {
+                Content = new StringContent("{\"error\":{\"message\":\"missing version\"}}", Encoding.UTF8, "application/json")
+            };
+        });
+        using var http = new HttpClient(handler);
+        var config = Config();
+        config["Voice:Foundry:AgentName"] = "sample-agent";
+        config["Voice:Foundry:AgentVersion"] = "4";
+        var agent = new FoundryConnectedVoiceAgent(config, new FakeCredential(), http);
+
+        await Assert.ThrowsAsync<VoiceProviderException>(() =>
+            agent.RespondAsync("synthetic explicit-version test", CancellationToken.None));
+
+        Assert.Equal(1, handler.Calls);
+        Assert.Contains("\"version\":\"4\"", requestBody);
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("latest")]
+    [InlineData("4.1")]
+    public async Task ConnectedAgentRejectsInvalidVersionsBeforeCallingFoundry(string version)
+    {
+        var handler = new Handler(_ => Task.FromResult(JsonResponse("{}")));
+        using var http = new HttpClient(handler);
+        var config = Config();
+        config["Voice:Foundry:AgentName"] = "sample-agent";
+        config["Voice:Foundry:AgentVersion"] = version;
+        var agent = new FoundryConnectedVoiceAgent(config, new FakeCredential(), http);
+
+        var error = await Assert.ThrowsAsync<VoiceProviderException>(() =>
+            agent.RespondAsync("synthetic invalid-version test", CancellationToken.None));
+
+        Assert.Equal("connected_agent_version_invalid", error.Code);
+        Assert.Equal(0, handler.Calls);
     }
 
     [Theory]
@@ -330,10 +459,17 @@ public sealed class FoundryVoiceSdkTests
 
     private sealed class FakeCredential : TokenCredential
     {
+        internal List<string[]> RequestedScopes { get; } = [];
+
         public override AccessToken GetToken(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
-            new("synthetic-token", DateTimeOffset.UtcNow.AddHours(1));
+            Record(requestContext);
         public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext requestContext, CancellationToken cancellationToken) =>
-            ValueTask.FromResult(GetToken(requestContext, cancellationToken));
+            ValueTask.FromResult(Record(requestContext));
+        private AccessToken Record(TokenRequestContext requestContext)
+        {
+            RequestedScopes.Add(requestContext.Scopes.ToArray());
+            return new("synthetic-token", DateTimeOffset.UtcNow.AddHours(1));
+        }
     }
 
     private sealed class Handler(Func<HttpRequestMessage, Task<HttpResponseMessage>> send) : HttpMessageHandler

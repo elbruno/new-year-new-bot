@@ -1,8 +1,10 @@
-// Goal: Provide a bounded voice conversation endpoint.
-// Responsibilities: Validate WAV input, enforce time and size limits, and invoke the provider.
-// How it works: A single in-memory turn produces a typed response without persisting audio.
+// Goal: Provide a bounded voice conversation endpoint with backward-compatible agent selection.
+// Responsibilities: Validate WAV input and mode, enforce mode-specific deadlines and size limits, and invoke one provider.
+// How it works: Missing mode means Classic; each in-memory turn returns a typed response without storing audio.
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.Globalization;
+using Microsoft.Extensions.Configuration;
 using StackChan.RobotClient;
 
 namespace StackChan.RobotHub;
@@ -14,14 +16,18 @@ public sealed record VoiceTurnResponse(string TurnId, string Provider, bool Audi
 
 public interface IVoiceConversationProvider
 {
-    Task<VoiceTurnResponse> RespondAsync(ReadOnlyMemory<byte> wav, string turnId, CancellationToken cancellationToken);
+    Task<VoiceTurnResponse> RespondAsync(ReadOnlyMemory<byte> wav, string turnId,
+        CancellationToken cancellationToken, VoiceAgentMode agentMode = VoiceAgentMode.Classic);
 }
 
 public sealed class MockVoiceConversationProvider : IVoiceConversationProvider
 {
-    public Task<VoiceTurnResponse> RespondAsync(ReadOnlyMemory<byte> wav, string turnId, CancellationToken cancellationToken)
+    public Task<VoiceTurnResponse> RespondAsync(ReadOnlyMemory<byte> wav, string turnId,
+        CancellationToken cancellationToken, VoiceAgentMode agentMode = VoiceAgentMode.Classic)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (agentMode == VoiceAgentMode.Connected)
+            throw new VoiceProviderException("connected_agent_requires_foundry", StatusCodes.Status503ServiceUnavailable);
         return Task.FromResult(new VoiceTurnResponse(turnId, "Mock (simulated)", true,
             "simulated transcript", "simulated robot response"));
     }
@@ -31,20 +37,48 @@ public static class VoiceConversation
 {
     public const int MaximumWavBytes = 480044;
     public const string ActivitySourceName = "StackChan.Voice";
+    internal const int ClassicTimeoutSeconds = 30;
+    internal const int DefaultConnectedTimeoutSeconds = 45;
+    internal const int MaximumConnectedTimeoutSeconds = 45;
     internal static readonly ActivitySource Activities = new(ActivitySourceName);
+
+    internal static int ReadConnectedTimeoutSeconds(IConfiguration configuration)
+    {
+        string? value = configuration["Voice:ConnectedTimeoutSeconds"];
+        if (value is null) return DefaultConnectedTimeoutSeconds;
+        if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int seconds) &&
+            seconds is >= 1 and <= MaximumConnectedTimeoutSeconds)
+            return seconds;
+        throw new InvalidOperationException(
+            $"Voice:ConnectedTimeoutSeconds must be an integer from 1 to {MaximumConnectedTimeoutSeconds}.");
+    }
+
+    internal static TimeSpan RequestTimeout(VoiceAgentMode agentMode, IConfiguration configuration) =>
+        TimeSpan.FromSeconds(agentMode == VoiceAgentMode.Connected
+            ? ReadConnectedTimeoutSeconds(configuration)
+            : ClassicTimeoutSeconds);
 
     public static void MapVoiceConversation(this WebApplication app)
     {
         app.MapPost("/api/conversation", HandleAsync);
     }
 
-    private static async Task<IResult> HandleAsync(HttpContext context, IVoiceConversationProvider provider)
+    private static async Task<IResult> HandleAsync(HttpContext context, IVoiceConversationProvider provider,
+        IConfiguration configuration)
     {
         context.Response.Headers.CacheControl = "no-store";
         using var activity = Activities.StartActivity("voice.turn");
         var timer = Stopwatch.StartNew();
+        VoiceAgentMode agentMode = VoiceAgentMode.Classic;
+        var agentModeHeaders = context.Request.Headers["X-StackChan-Agent-Mode"];
+        bool invalidAgentMode = agentModeHeaders.Count > 1 ||
+            (agentModeHeaders.Count == 1 &&
+             (!Enum.TryParse(agentModeHeaders.ToString(), ignoreCase: true, out agentMode) ||
+              !Enum.IsDefined(agentMode)));
+        if (invalidAgentMode) agentMode = VoiceAgentMode.Classic;
+
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
-        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+        deadline.CancelAfter(RequestTimeout(agentMode, configuration));
         try
         {
             if (!string.Equals(context.Request.ContentType, "audio/wav", StringComparison.OrdinalIgnoreCase))
@@ -64,14 +98,18 @@ public static class VoiceConversation
                 return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
             if (!IsValidWav(data.AsSpan(0, length)))
                 return Results.BadRequest(new { error = "invalid_audio" });
+            if (invalidAgentMode)
+                return Results.BadRequest(new { error = "invalid_agent_mode" });
 
             string turnId = Guid.NewGuid().ToString("N");
             activity?.SetTag("voice.turn_id", turnId);
+            activity?.SetTag("voice.agent.mode", agentMode == VoiceAgentMode.Connected ? "connected" : "classic");
             activity?.SetTag("voice.audio_bytes", length);
             activity?.SetTag("voice.audio_duration_ms", (length - 44) / 32.0);
             activity?.SetTag("voice.input_audio.bytes", length);
             activity?.SetTag("voice.input_audio.duration_ms", (length - 44) / 32.0);
-            VoiceTurnResponse response = await provider.RespondAsync(data.AsMemory(0, length), turnId, deadline.Token)
+            VoiceTurnResponse response = await provider.RespondAsync(
+                    data.AsMemory(0, length), turnId, deadline.Token, agentMode)
                 .WaitAsync(deadline.Token);
             activity?.SetTag("voice.provider", response.Provider);
             activity?.SetTag("voice.speech_status", response.SpeechStatus);

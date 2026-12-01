@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using StackChan.RobotClient;
 using StackChan.RobotHub;
@@ -21,11 +22,17 @@ public sealed class VoiceConversationTests
     public async Task ValidWavReturnsSimulatedResponseAndTrace()
     {
         var spans = new List<string>();
+        var modes = new List<string?>();
         using var listener = new ActivityListener
         {
             ShouldListenTo = source => source.Name == VoiceConversation.ActivitySourceName,
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
-            ActivityStopped = activity => spans.Add(activity.OperationName)
+            ActivityStopped = activity =>
+            {
+                spans.Add(activity.OperationName);
+                if (activity.OperationName == "voice.turn")
+                    modes.Add(activity.GetTagItem("voice.agent.mode") as string);
+            }
         };
         ActivitySource.AddActivityListener(listener);
         await using var server = await StartAsync(new MockVoiceConversationProvider());
@@ -37,6 +44,7 @@ public sealed class VoiceConversationTests
         Assert.True(body.AudioReceived);
         Assert.Equal("simulated transcript", body.Transcript);
         Assert.Equal("simulated robot response", body.Response);
+        Assert.Equal("classic", Assert.Single(modes));
         Assert.True(Guid.TryParseExact(body.TurnId, "N", out _));
         Assert.Contains("voice.turn", spans);
         Assert.Equal("no-store", response.Headers.CacheControl?.ToString());
@@ -57,6 +65,23 @@ public sealed class VoiceConversationTests
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, streamed.StatusCode);
         using var wrongType = await server.Client.PostAsync("/api/conversation", new ByteArrayContent(wav));
         Assert.Equal(HttpStatusCode.UnsupportedMediaType, wrongType.StatusCode);
+    }
+
+    [Fact]
+    public async Task ConnectedModeDoesNotFallBackToMockAndInvalidModeIsRejected()
+    {
+        await using var server = await StartAsync(new MockVoiceConversationProvider());
+        using var connected = await PostAsync(server.Client, MicrophoneWav.Encode([0, 0]),
+            agentMode: "Connected");
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, connected.StatusCode);
+        string body = await connected.Content.ReadAsStringAsync();
+        Assert.Contains("connected_agent_requires_foundry", body);
+        Assert.DoesNotContain("simulated robot response", body);
+
+        using var invalid = await PostAsync(server.Client, MicrophoneWav.Encode([0, 0]),
+            agentMode: "latest");
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Contains("invalid_agent_mode", await invalid.Content.ReadAsStringAsync());
     }
 
     [Fact]
@@ -119,6 +144,36 @@ public sealed class VoiceConversationTests
         await provider.Canceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
     }
 
+    [Fact]
+    public async Task ConnectedDeadlineUsesConfiguredBudgetAndCancelsProvider()
+    {
+        var provider = new WaitingProvider();
+        await using var server = await StartAsync(provider,
+            new Dictionary<string, string?> { ["Voice:ConnectedTimeoutSeconds"] = "1" });
+        using var response = await PostAsync(server.Client, MicrophoneWav.Encode([0, 0]),
+            agentMode: "Connected");
+        Assert.Equal(HttpStatusCode.GatewayTimeout, response.StatusCode);
+        await provider.Canceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public void ConnectedTimeoutIsLongerThanClassicAndBounded()
+    {
+        var configuration = new ConfigurationBuilder().Build();
+        Assert.Equal(TimeSpan.FromSeconds(30),
+            VoiceConversation.RequestTimeout(VoiceAgentMode.Classic, configuration));
+        Assert.Equal(TimeSpan.FromSeconds(45),
+            VoiceConversation.RequestTimeout(VoiceAgentMode.Connected, configuration));
+
+        var invalid = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Voice:ConnectedTimeoutSeconds"] = "46"
+            }).Build();
+        Assert.Throws<InvalidOperationException>(() =>
+            VoiceConversation.RequestTimeout(VoiceAgentMode.Connected, invalid));
+    }
+
     [Theory]
     [InlineData("canceled", true, true)]
     [InlineData("no_speech", false, true)]
@@ -143,6 +198,7 @@ public sealed class VoiceConversationTests
         {
             requests++;
             Assert.Equal("/api/conversation", request.RequestUri!.AbsolutePath);
+            Assert.Equal("Classic", Assert.Single(request.Headers.GetValues("X-StackChan-Agent-Mode")));
             Assert.Equal("audio/wav", request.Content!.Headers.ContentType!.MediaType);
             Assert.Equal(MicrophoneWav.Encode([0, 0]), await request.Content.ReadAsByteArrayAsync(token));
             return new HttpResponseMessage(HttpStatusCode.OK)
@@ -154,6 +210,59 @@ public sealed class VoiceConversationTests
             (capture, _) => Task.FromResult(new MicrophonePcm(capture.BootId, capture.RequestId, 16000, 1, 16, [0, 0])),
             http, CancellationToken.None);
         Assert.Equal("Mock (simulated)", result!.Provider);
+        Assert.Equal(1, requests);
+    }
+
+    [Fact]
+    public async Task ConsolePassesConnectedModeWithoutChangingTheAudioContract()
+    {
+        int requests = 0;
+        using var http = new HttpClient(new Handler((request, _) =>
+        {
+            requests++;
+            Assert.Equal("Connected", Assert.Single(request.Headers.GetValues("X-StackChan-Agent-Mode")));
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new VoiceTurnResponse(
+                    "turn", "Microsoft Foundry", true, "synthetic transcript", "synthetic response"))
+            });
+        })) { BaseAddress = new Uri("http://localhost/") };
+        var result = await VoiceTurn.RunAsync(_ => Task.FromResult(Capture("completed", true, true)),
+            (capture, _) => Task.FromResult(new MicrophonePcm(capture.BootId, capture.RequestId, 16000, 1, 16, [0, 0])),
+            http, CancellationToken.None, VoiceAgentMode.Connected);
+        Assert.Equal("synthetic response", result!.Response);
+        Assert.Equal(1, requests);
+    }
+
+    [Fact]
+    public void ConsoleBackendTimeoutKeepsClassicUnchangedAndLeavesConnectedResponseGrace()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(35),
+            VoiceTurn.BackendTimeout(VoiceAgentMode.Classic, 45));
+        Assert.Equal(TimeSpan.FromSeconds(50),
+            VoiceTurn.BackendTimeout(VoiceAgentMode.Connected, 45));
+    }
+
+    [Fact]
+    public async Task ConnectedConsoleDeadlineReturnsTimeoutWithoutRetry()
+    {
+        int requests = 0;
+        using var http = new HttpClient(new Handler(async (_, token) =>
+        {
+            requests++;
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            throw new InvalidOperationException();
+        }))
+        {
+            BaseAddress = new Uri("http://localhost/"),
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        var error = await Assert.ThrowsAsync<VoiceBackendException>(() => VoiceTurn.RunAsync(
+            _ => Task.FromResult(Capture("completed", true, true)),
+            (capture, _) => Task.FromResult(new MicrophonePcm(capture.BootId, capture.RequestId, 16000, 1, 16, [0, 0])),
+            http, CancellationToken.None, VoiceAgentMode.Connected, connectedTimeoutSeconds: 1));
+        Assert.Contains("HTTP 504", error.Message);
+        Assert.Contains("provider_timeout", error.Message);
         Assert.Equal(1, requests);
     }
 
@@ -267,16 +376,22 @@ public sealed class VoiceConversationTests
     private static MicrophoneCaptureReceipt Capture(string state, bool speech, bool available) =>
         new(1, 42, 7, 15000, 16000, 1, 16, state, 2, null, available, 1, "smart", "local", speech);
 
-    private static async Task<HttpResponseMessage> PostAsync(HttpClient client, byte[] wav, CancellationToken token = default)
+    private static async Task<HttpResponseMessage> PostAsync(HttpClient client, byte[] wav,
+        CancellationToken token = default, string? agentMode = null)
     {
         using var content = new ByteArrayContent(wav);
         content.Headers.ContentType = new("audio/wav");
-        return await client.PostAsync("/api/conversation", content, token);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/api/conversation") { Content = content };
+        if (agentMode is not null) request.Headers.Add("X-StackChan-Agent-Mode", agentMode);
+        return await client.SendAsync(request, token);
     }
 
-    private static async Task<TestServer> StartAsync(IVoiceConversationProvider provider)
+    private static async Task<TestServer> StartAsync(IVoiceConversationProvider provider,
+        Dictionary<string, string?>? configuration = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
+        if (configuration is not null)
+            builder.Configuration.AddInMemoryCollection(configuration);
         builder.WebHost.UseUrls("http://127.0.0.1:0");
         builder.Services.AddSingleton(provider);
         var app = builder.Build();
@@ -297,13 +412,15 @@ public sealed class VoiceConversationTests
 
     private sealed class FailingProvider : IVoiceConversationProvider
     {
-        public Task<StackChan.RobotHub.VoiceTurnResponse> RespondAsync(ReadOnlyMemory<byte> wav, string turnId, CancellationToken token) =>
+        public Task<StackChan.RobotHub.VoiceTurnResponse> RespondAsync(ReadOnlyMemory<byte> wav, string turnId,
+            CancellationToken token, VoiceAgentMode agentMode = VoiceAgentMode.Classic) =>
             throw new InvalidOperationException("private content");
     }
 
     private sealed class PartialSpeechProvider : IVoiceConversationProvider
     {
-        public Task<StackChan.RobotHub.VoiceTurnResponse> RespondAsync(ReadOnlyMemory<byte> wav, string turnId, CancellationToken token) =>
+        public Task<StackChan.RobotHub.VoiceTurnResponse> RespondAsync(ReadOnlyMemory<byte> wav, string turnId,
+            CancellationToken token, VoiceAgentMode agentMode = VoiceAgentMode.Classic) =>
             Task.FromResult(new StackChan.RobotHub.VoiceTurnResponse(turnId, "Microsoft Foundry", true,
                 "synthetic transcript", "synthetic response", SpeechStatus: "failed",
                 SpeechError: new("speech_audio_too_large", "synthesis", 502, VoiceErrors.Explain("speech_audio_too_large"))));
@@ -312,7 +429,8 @@ public sealed class VoiceConversationTests
     {
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Canceled { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public async Task<StackChan.RobotHub.VoiceTurnResponse> RespondAsync(ReadOnlyMemory<byte> wav, string turnId, CancellationToken token)
+        public async Task<StackChan.RobotHub.VoiceTurnResponse> RespondAsync(ReadOnlyMemory<byte> wav, string turnId,
+            CancellationToken token, VoiceAgentMode agentMode = VoiceAgentMode.Classic)
         {
             Started.SetResult();
             try { await Task.Delay(Timeout.InfiniteTimeSpan, token); }

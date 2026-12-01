@@ -1,6 +1,6 @@
-// Goal: Export content-free observations from native chat and agent instrumentation.
-// Responsibilities: Preserve native timing and metadata while excluding content and exception events.
-// How it works: A request-local listener projects only admitted native spans onto the existing OTLP pipeline.
+// Goal: Project native GenAI spans onto the existing RobotHub telemetry pipeline.
+// Responsibilities: Preserve timing and safe metadata, with a local opt-in for three text attributes only.
+// How it works: A request-local listener drops events and all unapproved tags before OTLP export.
 using System.Diagnostics;
 
 namespace StackChan.RobotHub;
@@ -9,13 +9,21 @@ internal sealed class VoiceGenAiTelemetry : IDisposable
 {
     internal const string NativeSourceName = "StackChan.Voice.GenAI.Private";
     internal const string SourceName = "StackChan.Voice.GenAI";
+    private static readonly string[] SensitiveTagNames =
+    [
+        "gen_ai.system_instructions",
+        "gen_ai.input.messages",
+        "gen_ai.output.messages"
+    ];
     private static readonly ActivitySource Activities = new(SourceName);
+    private readonly bool includeSensitiveData;
     private readonly Activity? parent = Activity.Current;
     private readonly Dictionary<Activity, Activity> spans = new();
     private readonly ActivityListener listener;
 
-    internal VoiceGenAiTelemetry()
+    internal VoiceGenAiTelemetry(bool includeSensitiveData = false)
     {
+        this.includeSensitiveData = includeSensitiveData;
         listener = new ActivityListener
         {
             ShouldListenTo = source => source.Name == NativeSourceName,
@@ -64,6 +72,10 @@ internal sealed class VoiceGenAiTelemetry : IDisposable
             foreach (string key in new[] { "gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens" })
                 if (raw.GetTagItem(key) is long value && value >= 0) safe.SetTag(key, value);
                 else if (raw.GetTagItem(key) is int count && count >= 0) safe.SetTag(key, (long)count);
+            if (includeSensitiveData)
+                foreach (string key in SensitiveTagNames)
+                    if (raw.GetTagItem(key) is string value && value.Length <= 65_536)
+                        safe.SetTag(key, value);
             safe.SetStatus(raw.Status);
             safe.SetEndTime(raw.StartTimeUtc + raw.Duration);
             Activity? previous = Activity.Current;

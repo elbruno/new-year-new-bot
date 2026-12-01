@@ -15,9 +15,12 @@ flowchart TD
     Client --> Encode[MicrophoneWav.Encode in .NET memory]
     Encode --> Console[ConsoleDemo VoiceTurn]
     Console --> Endpoint[RobotHub POST api/conversation]
-    Endpoint --> STT[Foundry speech to text]
-    STT --> Agent[Microsoft Agent Framework]
-    Agent --> TTS[Optional Foundry text to speech]
+    Endpoint -->     STT[Foundry speech to text]
+    STT --> Mode{Requested agent mode}
+    Mode --> Classic[Dotty Classic local AIAgent]
+    Mode --> Connected[Dotty Connected existing Foundry Prompt Agent]
+    Classic --> TTS[Optional shared Foundry text to speech]
+    Connected --> TTS
     TTS --> Response[PCM16 24 kHz mono WAV]
     Response --> Upload[RobotClient HTTP upload]
     Upload --> Firmware[StackChan speaker playback]
@@ -34,25 +37,28 @@ RobotHub owns the provider configuration and calls.
 | Firmware capture | Recognize Long Press, run Smart Capture, own a bounded buffer | PCM16, 16 kHz, mono, up to 15 seconds |
 | Microphone download | Return bytes only for the matching boot and capture | Raw PCM over `application/octet-stream`, identity and format headers |
 | RobotClient and ConsoleDemo | Validate transfer, add WAV header, submit one turn | Input WAV: PCM16, 16 kHz, mono, in memory |
-| RobotHub endpoint | Validate content type, size, WAV format, and turn deadline | `POST /api/conversation`, at most 480,044 bytes and 30 seconds |
+| RobotHub endpoint | Validate content type, size, WAV format, selected agent, and deadline | `POST /api/conversation`, at most 480,044 bytes; 30 seconds Classic or 45 seconds Connected |
 | Foundry transcriber | Convert uploaded WAV to transcript | One bounded speech-to-text request |
-| Foundry agent | Generate a short response from the transcript | One independent Microsoft Agent Framework run |
+| Dotty Classic | Generate a short response from the transcript | Local Microsoft Agent Framework `AIAgent`, configured chat deployment and sample prompt |
+| Dotty Connected | Invoke the selected Foundry Prompt Agent | Existing versioned Microsoft Agent Framework reference; remote agent owns its instructions and tools |
 | Foundry synthesizer | Optionally generate speech from the response | Normalized PCM16, 24 kHz, mono WAV, at most 30 seconds |
 | RobotClient upload | Send validated audio with boot and capture identity | `POST /api/audio/play`, `audio/wav` |
 | Firmware speaker | Validate, queue, play, and return correlated state | Temporary memory; no new microSD file |
 
-The capture length is shorter than the endpoint's 30-second input limit. The
-endpoint limit also bounds other valid callers. It validates canonical PCM WAV
-fields, not just the filename or media type. Audio is not persisted by the
-conversation endpoint.
+The capture length is shorter than either mode's endpoint limit. The input
+limit also bounds other valid callers. The endpoint validates canonical PCM
+WAV fields, not just the filename or media type. Audio is not persisted by the
+conversation endpoint. ConsoleDemo allows 35 seconds for Classic and 50
+seconds for Connected, retaining a five-second Connected client margin.
 
 ## Conversation contract
 
 The client sends the WAV bytes directly to `POST /api/conversation` with
-`Content-Type: audio/wav`. The response contains a turn ID, provider label,
+`Content-Type: audio/wav` and an `X-StackChan-Agent-Mode` header. The response contains a turn ID, provider label,
 transcript, response text, timing fields, and optional validated speech audio.
-Mock mode returns explicitly simulated text and no speech audio. Foundry
-failures remain failures; they do not fall back to Mock.
+Mock mode returns explicitly simulated text and no speech audio. It does not
+support Connected mode. Foundry failures remain failures; they do not fall
+back to Mock or another agent mode.
 
 `VoiceTurn.RunAsync` first waits for a new completed local Smart Capture,
 downloads its identity-bound PCM, encodes the WAV in memory, and sends one
@@ -98,5 +104,6 @@ inference or billing has stopped. A playback receipt reports firmware state,
 not independent acoustic verification.
 
 See [Audio capture](audio-capture.md), [Audio playback](audio-playback.md),
+[Dotty Classic](dotty-classic.md), [Dotty Connected](dotty-connected.md),
 [firmware HTTP endpoints](firmware-http-api.md), and the
 [Demo Code Map](demo-code-map.md).

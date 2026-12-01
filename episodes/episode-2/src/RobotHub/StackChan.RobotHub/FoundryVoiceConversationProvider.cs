@@ -1,6 +1,7 @@
-// Goal: Turn one bounded audio recording into a Foundry-backed conversation.
-// Responsibilities: Sequence STT, agent and TTS with safe diagnostics and explicit partial success.
-// How it works: Stateless injected clients retain successful text when bounded speech synthesis fails.
+// Goal: Turn one bounded audio recording into a selected Foundry-backed conversation.
+// Responsibilities: Select Classic or Connected before STT, record version resolution,
+// then share agent and TTS diagnostics.
+// How it works: Stateless injected clients preserve cancellation and successful text when synthesis fails.
 using System.Diagnostics;
 using StackChan.RobotClient;
 
@@ -15,6 +16,8 @@ public interface IVoiceAgent
 {
     Task<string> RespondAsync(string transcript, CancellationToken cancellationToken);
 }
+
+public interface IConnectedVoiceAgent : IVoiceAgent { }
 
 public interface IVoiceSynthesizer
 {
@@ -32,12 +35,26 @@ public sealed class VoiceProviderException(string code, int statusCode, string s
 
 public sealed class FoundryVoiceConversationProvider(
     IVoiceTranscriber transcriber, IVoiceAgent agent, IConfiguration configuration,
-    IVoiceSynthesizer? synthesizer = null, ILogger<FoundryVoiceConversationProvider>? logger = null) : IVoiceConversationProvider
+    IVoiceSynthesizer? synthesizer = null, ILogger<FoundryVoiceConversationProvider>? logger = null,
+    IConnectedVoiceAgent? connectedAgent = null) : IVoiceConversationProvider
 {
     public async Task<VoiceTurnResponse> RespondAsync(ReadOnlyMemory<byte> wav, string turnId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, VoiceAgentMode agentMode = VoiceAgentMode.Classic)
     {
         Activity.Current?.SetTag("voice.provider", "foundry");
+        IVoiceAgent selectedAgent = agent;
+        FoundryAgentReferenceSelection? agentSelection = null;
+        if (agentMode == VoiceAgentMode.Connected)
+        {
+            if (connectedAgent is null)
+                throw new VoiceProviderException("connected_agent_not_configured", StatusCodes.Status503ServiceUnavailable);
+            agentSelection = FoundryVoiceSettings.RequireAgentReference(configuration);
+            selectedAgent = connectedAgent;
+        }
+        Activity.Current?.SetTag("voice.agent.mode", agentMode == VoiceAgentMode.Connected ? "connected" : "classic");
+        Activity.Current?.SetTag("voice.agent.name", agentMode == VoiceAgentMode.Connected
+            ? configuration["Voice:Foundry:AgentName"] : "Dotty");
+        SetAgentVersionTelemetry(Activity.Current, agentSelection);
         string transcript;
         double transcriptionMs;
         using (var activity = VoiceConversation.Activities.StartActivity("voice.transcription"))
@@ -78,17 +95,23 @@ public sealed class FoundryVoiceConversationProvider(
         double agentMs;
         using (var activity = VoiceConversation.Activities.StartActivity("voice.agent"))
         {
+            activity?.SetTag("voice.agent.mode", agentMode == VoiceAgentMode.Connected ? "connected" : "classic");
+            activity?.SetTag("voice.agent.name", agentMode == VoiceAgentMode.Connected
+                ? configuration["Voice:Foundry:AgentName"] : "Dotty");
+            SetAgentVersionTelemetry(activity, agentSelection);
             activity?.SetTag("voice.deployment", FoundryVoiceSettings.SafeDeployment(
-                configuration["Voice:Foundry:ChatDeployment"]));
+                agentMode == VoiceAgentMode.Connected ? null : configuration["Voice:Foundry:ChatDeployment"]));
             var timer = Stopwatch.StartNew();
             try
             {
-                response = await agent.RespondAsync(transcript, cancellationToken);
+                response = await selectedAgent.RespondAsync(transcript, cancellationToken);
                 agentMs = timer.Elapsed.TotalMilliseconds;
                 activity?.SetTag("voice.duration_ms", agentMs);
                 if (string.IsNullOrWhiteSpace(response))
                     throw new VoiceProviderException("empty_agent_response", StatusCodes.Status502BadGateway);
                 activity?.SetTag("voice.outcome", "completed");
+                if (agentSelection?.ResolutionStrategy == "exact")
+                    activity?.SetTag("voice.agent.resolved_version", agentSelection.RequestedVersion);
             }
             catch (VoiceProviderException error)
             {
@@ -164,5 +187,13 @@ public sealed class FoundryVoiceConversationProvider(
                 SpeechError = new(error.Code, "synthesis", error.StatusCode, VoiceErrors.Explain(error.Code))
             };
         }
+    }
+
+    private static void SetAgentVersionTelemetry(Activity? activity, FoundryAgentReferenceSelection? selection)
+    {
+        if (selection is null) return;
+        activity?.SetTag("voice.agent.version", selection.RequestedVersion);
+        activity?.SetTag("voice.agent.requested_version", selection.RequestedVersion);
+        activity?.SetTag("voice.agent.version_resolution", selection.ResolutionStrategy);
     }
 }

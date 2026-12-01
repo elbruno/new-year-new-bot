@@ -50,6 +50,89 @@ public sealed class FoundryVoiceConversationTests
         Assert.True(result.AgentMs >= 0);
     }
 
+    [Theory]
+    [InlineData("4", "exact")]
+    [InlineData("0", "latest")]
+    public async Task ConnectedAgentUsesConfiguredVersionResolutionAndSharedSpeechPipeline(
+        string requestedVersion, string resolutionStrategy)
+    {
+        var spans = new List<Activity>();
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == VoiceConversation.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
+            ActivityStopped = spans.Add
+        };
+        ActivitySource.AddActivityListener(listener);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Voice:Foundry:AgentName"] = "sample-agent",
+            ["Voice:Foundry:AgentVersion"] = requestedVersion,
+            ["Voice:Foundry:TtsDeployment"] = "tts-demo"
+        }).Build();
+        var clients = new FakeClients { Transcript = "current weather question" };
+        var connected = new FakeConnectedAgent();
+        var speech = new FakeSpeechSynthesizer();
+        var provider = new FoundryVoiceConversationProvider(clients, clients, config, speech,
+            connectedAgent: connected);
+
+        var result = await provider.RespondAsync(new byte[] { 1 }, "turn", CancellationToken.None,
+            VoiceAgentMode.Connected);
+
+        Assert.Equal("connected answer", result.Response);
+        Assert.Equal(1, clients.Transcriptions);
+        Assert.Equal(0, clients.AgentCalls);
+        Assert.Equal("current weather question", connected.Transcript);
+        Assert.Equal("connected answer", speech.Text);
+        Assert.Equal("generated", result.SpeechStatus);
+        Assert.True(SpeechWav.IsValid(result.Audio!));
+        var agentSpan = Assert.Single(spans, span => span.OperationName == "voice.agent");
+        Assert.Equal("connected", agentSpan.GetTagItem("voice.agent.mode"));
+        Assert.Equal("sample-agent", agentSpan.GetTagItem("voice.agent.name"));
+        Assert.Equal(requestedVersion, agentSpan.GetTagItem("voice.agent.version"));
+        Assert.Equal(requestedVersion, agentSpan.GetTagItem("voice.agent.requested_version"));
+        Assert.Equal(resolutionStrategy, agentSpan.GetTagItem("voice.agent.version_resolution"));
+        Assert.Equal(resolutionStrategy == "exact" ? requestedVersion : null,
+            agentSpan.GetTagItem("voice.agent.resolved_version"));
+    }
+
+    [Theory]
+    [InlineData("-1")]
+    [InlineData("latest")]
+    [InlineData("4.1")]
+    public async Task ConnectedAgentRejectsInvalidVersionBeforeTranscription(string version)
+    {
+        var clients = new FakeClients();
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Voice:Foundry:AgentName"] = "sample-agent",
+            ["Voice:Foundry:AgentVersion"] = version
+        }).Build();
+        var provider = new FoundryVoiceConversationProvider(clients, clients, configuration,
+            connectedAgent: new FakeConnectedAgent());
+
+        var error = await Assert.ThrowsAsync<VoiceProviderException>(() =>
+            provider.RespondAsync(new byte[] { 1 }, "turn", CancellationToken.None, VoiceAgentMode.Connected));
+
+        Assert.Equal("connected_agent_version_invalid", error.Code);
+        Assert.Equal(0, clients.Transcriptions);
+        Assert.Equal(0, clients.AgentCalls);
+    }
+
+    [Fact]
+    public async Task ConnectedAgentMissingConfigurationFailsBeforeTranscriptionWithoutClassicFallback()
+    {
+        var clients = new FakeClients();
+        var provider = new FoundryVoiceConversationProvider(clients, clients,
+            new ConfigurationBuilder().Build(), connectedAgent: new FakeConnectedAgent());
+        var error = await Assert.ThrowsAsync<VoiceProviderException>(() =>
+            provider.RespondAsync(new byte[] { 1 }, "turn", CancellationToken.None,
+                VoiceAgentMode.Connected));
+        Assert.Equal("connected_agent_not_configured", error.Code);
+        Assert.Equal(0, clients.Transcriptions);
+        Assert.Equal(0, clients.AgentCalls);
+    }
+
     [Fact]
     public async Task StageTelemetryDoesNotContainConversationContent()
     {
@@ -209,6 +292,30 @@ public sealed class FoundryVoiceConversationTests
         {
             Assert.Null(exception);
             Messages.Add(formatter(state, exception));
+        }
+    }
+
+    private sealed class FakeConnectedAgent : IConnectedVoiceAgent
+    {
+        internal string? Transcript { get; private set; }
+
+        public Task<string> RespondAsync(string transcript, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Transcript = transcript;
+            return Task.FromResult("connected answer");
+        }
+    }
+
+    private sealed class FakeSpeechSynthesizer : IVoiceSynthesizer
+    {
+        internal string? Text { get; private set; }
+
+        public Task<SpeechAudio> SynthesizeAsync(string text, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Text = text;
+            return Task.FromResult(new SpeechAudio(SpeechWav.Encode([0, 0])));
         }
     }
 

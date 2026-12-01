@@ -1,148 +1,211 @@
 # Episode 02: Build Its AI Brain with .NET and Aspire
 
-December 1, 2026 | [New Year, New Bot series](https://developer.microsoft.com/en-us/reactor/series/s-1734/) |
-[Episode event](https://developer.microsoft.com/en-us/reactor/events/27762/) |
-[Resource hub](LINKS.md)
+December 1, 2026 | [Microsoft Reactor event and recording](https://developer.microsoft.com/en-us/reactor/events/27762/) | [Resource hub](LINKS.md)
 
-This educational sample shows one complete, sequential voice turn between a
-StackChan CoreS3 robot and a .NET application. The robot captures microphone
-audio and plays a returned WAV. `RobotClient` transfers data, `RobotHub`
-coordinates speech recognition, Microsoft Agent Framework inference and
-optional speech synthesis, and Aspire starts the backend and interactive
-console.
+This educational sample shows one sequential voice turn between a StackChan
+CoreS3 and a .NET application. The robot captures microphone audio and plays
+returned speech. RobotClient downloads PCM and creates an in-memory WAV.
+RobotHub runs speech-to-text, the selected Dotty agent, and optional
+text-to-speech. Aspire starts RobotHub and the interactive ConsoleDemo.
 
 ```mermaid
 flowchart TD
-    Press[Long Press on robot] --> Smart[Smart Capture]
-    Smart --> PCM[16 kHz mono PCM16 buffer]
+    Press[Long Press on StackChan] --> Capture[Smart Capture]
+    Capture --> PCM[Bounded PCM16 16 kHz mono]
     PCM --> Download[HTTP PCM download]
     Download --> Client[RobotClient and ConsoleDemo]
-    Client --> WAV[In-memory input WAV]
+    Client --> WAV[In-memory WAV encoding]
     WAV --> Hub[RobotHub conversation endpoint]
     Hub --> STT[Foundry speech to text]
-    STT --> Agent[Microsoft Agent Framework]
-    Agent --> TTS[Optional Foundry text to speech]
-    TTS --> Output[24 kHz mono PCM16 WAV]
-    Output --> Upload[RobotClient HTTP upload]
-    Upload --> Speaker[StackChan speaker]
+    STT --> Mode{Agent mode}
+    Mode --> Classic[Dotty Classic: local .NET AIAgent]
+    Mode --> Connected[Dotty Connected: versioned Foundry Prompt Agent]
+    Classic --> TTS[Optional shared Foundry text to speech]
+    Connected --> TTS
+    TTS --> Upload[RobotClient HTTP audio upload]
+    Upload --> Playback[StackChan speaker playback]
 ```
 
-The flow is not real-time speech-to-speech. Each Long Press creates a separate
-turn. The robot never calls Microsoft Foundry directly, and the sample does
-not add conversation memory, tools, MCP, or multi-agent orchestration.
+This is sequential file-based audio, not real-time speech-to-speech. The
+robot never calls Foundry directly. Each Long Press creates a separate turn.
+Connected delegates its model, instructions, and configured tools to the
+existing server-side Foundry agent.
 
 ## Requirements
 
-- M5Stack StackChan with CoreS3, working microphone and speaker, compatible
-  Wi-Fi firmware, and a trusted isolated LAN. The robot API is unauthenticated.
+- M5Stack StackChan with CoreS3, microphone, speaker, compatible Wi-Fi
+  firmware, and a trusted isolated LAN. The robot API is unauthenticated.
 - [.NET SDK 11.0.100](https://dotnet.microsoft.com/download), pinned by
   `global.json`.
-- [Aspire CLI](https://aspire.dev/get-started/install-cli/) 17.0.0.
-- [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) for
-  real Foundry mode.
-- A Microsoft Foundry project with a chat deployment and an Azure OpenAI audio
-  resource with transcription and, optionally, speech generation deployments
-  for real voice mode.
+- [Aspire CLI 17.0.0](https://aspire.dev/get-started/install-cli/).
+- [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) and
+  an authorized Azure sign-in for real Foundry mode.
+- A Microsoft Foundry project with speech-to-text and chat deployments.
+  Add a text-to-speech deployment if spoken AI responses are wanted.
+- For Connected mode, an existing Foundry Prompt Agent with its model,
+  instructions, and optional toolbox configured in Foundry.
 
-The public firmware source is an educational 0.8.5 source snapshot, not an
-installer or proof of the exact image on any device. Avatar artwork and audio
-files whose redistribution rights are not verified are intentionally omitted.
-See [firmware limitations](firmware/README.md) and
-[audio assets](docs/audio-assets.md).
+The public firmware folder contains an educational source subset checked
+against the private stable 0.8.5 implementation. It is not a complete private
+application, firmware package, or installation record. Redistribution rights
+for project artwork and audio binaries are not verified, so those assets are
+omitted. See [firmware limitations](firmware/README.md) and
+[audio and avatar assets](docs/audio-assets.md).
 
-## Start the sample
+## Configure local development
 
-From the repository root, enter the Episode 02 directory:
+From the repository root:
 
 ```powershell
 Set-Location .\episodes\episode-2
+$app = ".\src\StackChan.AppHost\StackChan.AppHost.csproj"
 ```
 
-For a real robot, configure its private address and Foundry values in AppHost
-User Secrets. Replace placeholders locally and never commit these values:
+Mock is the default and needs no Foundry settings. For real Foundry mode,
+replace placeholders locally. Do not commit User Secrets or paste
+authentication-bearing Dashboard URLs into shared output.
 
 ```powershell
-$app = ".\src\StackChan.AppHost\StackChan.AppHost.csproj"
-dotnet user-secrets set "Parameters:robot-ip" "<robot-private-ip>" --project $app
 dotnet user-secrets set "Parameters:voice-provider" "Foundry" --project $app
 dotnet user-secrets set "Parameters:foundry-project-endpoint" "<https-project-endpoint>" --project $app
 dotnet user-secrets set "Parameters:foundry-chat-deployment" "<chat-deployment>" --project $app
-dotnet user-secrets set "Parameters:foundry-audio-endpoint" "<https-audio-resource-endpoint>" --project $app
+dotnet user-secrets set "Parameters:foundry-audio-endpoint" "<https-audio-endpoint>" --project $app
 dotnet user-secrets set "Parameters:foundry-transcription-deployment" "<transcription-deployment>" --project $app
 dotnet user-secrets set "Parameters:foundry-tts-deployment" "<speech-deployment>" --project $app
-dotnet user-secrets set "Parameters:foundry-tts-voice" "coral" --project $app
+dotnet user-secrets set "Parameters:foundry-tts-voice" "<speech-voice>" --project $app
+dotnet user-secrets set "Parameters:robot-ip" "<robot-private-ip>" --project $app
 ```
 
-Omit the TTS deployment if speech output is not configured. Sign in with an
-authorized Azure CLI identity, then start Aspire:
+Text-to-speech is optional. Configure a Connected agent name and version with
+the focused script:
+
+```powershell
+.\scripts\Set-Episode2Agent.ps1 `
+  -FoundryAgentName "<foundry-agent-name>" `
+  -FoundryAgentVersion "0"
+```
+
+Version `0` omits the version from `AgentReference`, allowing Foundry to
+resolve its latest version. A positive integer selects that exact version.
+Invalid values produce a configuration error. A missing explicit version
+never falls back to latest. The model, system prompt, and Web Search toolbox
+belong to the Foundry agent definition, not ConsoleDemo.
+The optional agent name and version are visible in the Aspire Dashboard
+parameter list; their values are treated as secrets.
+
+For Dotty Classic in real Foundry mode, configure the local chat deployment.
+Classic uses the sample's local instructions. For Dotty Connected, configure
+the existing agent reference. Both modes share speech recognition, optional
+speech synthesis, and robot playback.
+
+## Start Aspire and talk to the robot
+
+Sign in to Azure only for Foundry mode. Then start the application from the
+Episode 02 directory:
 
 ```powershell
 az login
 aspire start
 ```
 
-Aspire starts `robothub` and the `consoledemo` terminal. In the native
-`consoledemo` terminal, choose **Talk to StackChan**, then Long Press the
-robot's ordinary face area and speak. Use **C** to cancel the current
-operation, **Escape** to exit conversation mode, or **S** to request global
-STOP. A STOP receipt is not physical torque-off verification.
+In the `consoledemo` terminal, choose **Talk to StackChan**, select
+**Dotty Classic** or **Dotty Connected**, then Long Press the robot's ordinary
+face area and speak. Each turn requires a new Long Press. Press **C** to cancel
+the current operation, **Escape** to exit conversation mode, or **S** to
+request global STOP. A STOP receipt is not physical torque-off verification.
 
-Stop the Aspire application from the same directory:
+Stop the same Aspire application with:
 
 ```powershell
 aspire stop
 ```
 
-Keep the complete Dashboard login URL private. Do not expose its authentication
-token in a recording, screenshot, terminal transcript, or shared message.
+## Mock mode and real AI mode
 
-## Mock and Foundry modes
+Mock is the default. It returns clearly labeled simulated transcript and
+response text, makes no Foundry call, and does not synthesize or play speech.
+It does not fake microphone capture or physical playback. Connected mode
+requires Foundry and a configured agent; it never substitutes Mock output.
 
-Mock is the default provider. To select it explicitly:
+Foundry mode uses the configured project for speech-to-text. Dotty Classic
+creates a local Microsoft Agent Framework `AIAgent` using the selected chat
+deployment and the documented [Classic prompt](docs/agents/dotty-classic/system-prompt-v01.md).
+Dotty Connected invokes the configured versioned Prompt Agent through
+Microsoft Agent Framework. The remote agent owns its model, instructions,
+and Web Search toolbox. Read the
+[agent tutorials](docs/agent-framework.md) and
+[Foundry setup guide](docs/foundry-agent-setup.md).
+
+## Telemetry privacy
+
+GenAI message-content capture is disabled by default. To explicitly inspect
+your own prompt and response content in the local Aspire Dashboard:
 
 ```powershell
-dotnet user-secrets set "Parameters:voice-provider" "Mock" --project $app
+dotnet user-secrets set "Voice:Telemetry:EnableSensitiveData" "true" --project $app
 ```
 
-Mock returns clearly labeled simulated transcript and response text. It makes
-no Foundry call and does not synthesize or play speech. ConsoleDemo still uses
-the physical robot's Long Press capture and playback path; Mock does not fake
-robot audio or device behavior.
+Restart Aspire after changing configuration. Turn the opt-in off when done:
 
-Foundry mode runs speech-to-text, a fresh agent invocation and optional
-text-to-speech. Provider failures are reported, not converted into simulated
-results. The Azure CLI identity is used by RobotHub. The physical robot never
-receives Foundry credentials or endpoints.
+```powershell
+dotnet user-secrets set "Voice:Telemetry:EnableSensitiveData" "false" --project $app
+```
 
-## What is and is not included
+Only local development content should be used with this opt-in. The Dashboard
+login URL may contain an authentication token and must remain private. See
+[observability](docs/observability.md) for the filtered span attributes.
 
-The public sample intentionally contains only the Episode 02 voice-focused
-RobotClient, ConsoleDemo, RobotHub and Aspire resources. It does not copy the
-complete private application, its Companion UI, WorkAgent, Products API,
-semantic-search services, private configuration, production assets or
-deployment workflow. The public AppHost is a teaching composition, not the
-private canonical AppHost.
+## Build and test the public sample
 
-Capture is PCM16 mono at 16 kHz, with Smart Capture ending on silence or at
-15 seconds. ConsoleDemo creates the input WAV in memory. Returned speech is
-validated PCM16 mono at 24 kHz, up to 30 seconds. Audio is transient, not
-stored as a new microSD file. Capture and playback are half-duplex.
+These commands build and run synthetic tests only. They do not contact
+Foundry, flash firmware, or move a robot.
 
-The firmware uses bounded, identity-correlated requests and does not replay
-uncertain writes. Canceling a local operation does not prove that a remote
-provider stopped processing or billing. There is no always-on listening or
-persistent conversation history. The public sample has not been validated on
-every hardware revision or network.
+```powershell
+dotnet build .\src\StackChan.AppHost\StackChan.AppHost.csproj
+dotnet test .\tests\StackChan.RobotClient.Tests\StackChan.RobotClient.Tests.csproj
+```
+
+## Repository structure
+
+- `firmware/usb-avatar/`: selected educational C++ firmware source.
+- `src/RobotClient/StackChan.RobotClient/`: typed HTTP client and response
+  validation.
+- `src/RobotClient/StackChan.ConsoleDemo/`: menus, WAV encoding, and the
+  shared voice turn.
+- `src/RobotHub/StackChan.RobotHub/`: conversation endpoint, Foundry speech
+  clients, Classic and Connected agents, and telemetry.
+- `src/StackChan.AppHost/`: small Aspire composition with RobotHub and
+  ConsoleDemo only.
+- `tests/StackChan.RobotClient.Tests/`: synthetic client, provider, agent
+  version, telemetry, and cancellation tests.
+- `docs/`: focused audio, agent, Aspire, API, and observability guides.
+- `scripts/Set-Episode2Agent.ps1`: local User Secrets helper for the agent
+  name and version.
+
+## Known limitations
+
+- The public sample has not been physically validated as part of this
+  publication. Private operator validation is separate evidence.
+- The unauthenticated robot API must stay on a trusted isolated LAN.
+- Audio is bounded and transient. Capture and playback are half-duplex.
+- Local agent runs have no persistent conversation history.
+- Unverified audio and avatar binaries are excluded. The educational firmware
+  sources alone cannot reproduce a full firmware build without rights-cleared
+  source assets and generated outputs.
+- Canceling a local request does not prove that provider processing or billing
+  stopped. Uncertain audio operations are not automatically replayed.
 
 ## Source tour
 
-- [Firmware microphone and HTTP implementation](firmware/usb-avatar/)
+- [Microphone capture and Smart Capture](firmware/usb-avatar/include/MicrophoneCapture.h)
+- [Firmware HTTP audio and personality routes](firmware/usb-avatar/include/LabPlatform.h)
 - [RobotClient](src/RobotClient/StackChan.RobotClient/StackChanClient.cs)
 - [WAV encoder](src/RobotClient/StackChan.ConsoleDemo/MicrophoneWav.cs)
 - [Conversation mode](src/RobotClient/StackChan.ConsoleDemo/ConversationMode.cs)
 - [Voice turn](src/RobotClient/StackChan.ConsoleDemo/VoiceTurn.cs)
-- [RobotHub endpoint](src/RobotHub/StackChan.RobotHub/VoiceConversation.cs)
-- [Foundry clients and agent](src/RobotHub/StackChan.RobotHub/FoundryVoiceClients.cs)
+- [RobotHub conversation endpoint](src/RobotHub/StackChan.RobotHub/VoiceConversation.cs)
+- [Foundry clients and agents](src/RobotHub/StackChan.RobotHub/FoundryVoiceClients.cs)
 - [Aspire AppHost](src/StackChan.AppHost/AppHost.cs)
 - [Demo Code Map](docs/demo-code-map.md)
-- [Resource hub](LINKS.md)
+- [Episode 02 resources](LINKS.md)
+- [Episode 03, coming soon](../episode-3/README.md)

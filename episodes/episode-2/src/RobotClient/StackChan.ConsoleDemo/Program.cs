@@ -6,6 +6,7 @@
 // 3. The console displays responses and warns about uncertain outcomes.
 using System.Runtime.CompilerServices;
 using System.Diagnostics;
+using System.Globalization;
 using Spectre.Console;
 using StackChan.RobotClient;
 using Microsoft.Extensions.Hosting;
@@ -37,6 +38,7 @@ internal static class Demo
     private const string RefreshImages = "Refresh (F)";
 
     internal enum MainMenu { Talk, Expressions, Sounds, Microphone, Motion, Images, Text, RGB, Screen, Status, Sensors, Demos, Reconnect, Stop, Exit }
+    internal enum ConversationMenuChoice { DottyClassic, DottyConnected, Back }
 
     internal static string MainMenuLabel(MainMenu item) => item switch
     {
@@ -58,6 +60,14 @@ internal static class Demo
         _ => throw new ArgumentOutOfRangeException(nameof(item))
     };
 
+    internal static string ConversationMenuLabel(ConversationMenuChoice item) => item switch
+    {
+        ConversationMenuChoice.DottyClassic => "Dotty Classic",
+        ConversationMenuChoice.DottyConnected => "Dotty Connected",
+        ConversationMenuChoice.Back => Back,
+        _ => throw new ArgumentOutOfRangeException(nameof(item))
+    };
+
     // Resolve the robot address, create the client, then dispatch menu selections.
     public static async Task<int> RunAsync(string[] args)
     {
@@ -70,6 +80,13 @@ internal static class Demo
             return 1;
         }
         effectiveRobotIp = address;
+        int connectedTimeoutSeconds;
+        try { connectedTimeoutSeconds = GetConnectedTimeoutSeconds(); }
+        catch (InvalidOperationException ex)
+        {
+            AnsiConsole.MarkupLine($"[red]{Markup.Escape(ex.Message)}[/]");
+            return 1;
+        }
         using var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
@@ -78,7 +95,7 @@ internal static class Demo
         };
         using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) };
         using var backend = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false })
-        { Timeout = TimeSpan.FromSeconds(35) };
+        { Timeout = Timeout.InfiniteTimeSpan };
         string? backendAddress = GetBackendAddress(args);
         if (backendAddress is not null)
         {
@@ -119,7 +136,7 @@ internal static class Demo
                     {
                         case MainMenu.Talk:
                             preserveConversationOutput = true;
-                            await TalkAsync(robot, backend);
+                            await TalkAsync(robot, backend, connectedTimeoutSeconds);
                             break;
                         case MainMenu.Expressions: await ActionsAsync(robot); break;
                         case MainMenu.Sounds: await SoundsAsync(robot); break;
@@ -624,15 +641,36 @@ internal static class Demo
         }
     }
 
-    private static async Task TalkAsync(StackChanClient robot, HttpClient backend)
+    private static int GetConnectedTimeoutSeconds()
+    {
+        const int defaultSeconds = 45;
+        const int maximumSeconds = 45;
+        string? value = Environment.GetEnvironmentVariable("STACKCHAN_CONNECTED_TIMEOUT_SECONDS");
+        if (value is null) return defaultSeconds;
+        if (int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int seconds) &&
+            seconds is >= 1 and <= maximumSeconds)
+            return seconds;
+        throw new InvalidOperationException(
+            $"STACKCHAN_CONNECTED_TIMEOUT_SECONDS must be an integer from 1 to {maximumSeconds}.");
+    }
+
+    private static async Task TalkAsync(StackChanClient robot, HttpClient backend, int connectedTimeoutSeconds)
     {
         if (backend.BaseAddress is null)
         {
             Message("[yellow]Set STACKCHAN_BACKEND_URL or pass --backend-url before starting ConsoleDemo.[/]");
             return;
         }
-        await new ConversationMode(robot, backend, text => AnsiConsole.MarkupLine(Markup.Escape(text)))
-            .RunAsync(Shutdown.Token);
+        ConversationMenuChoice selection = AnsiConsole.Prompt(new SelectionPrompt<ConversationMenuChoice>()
+            .Title("[purple]AI Conversation[/]")
+            .UseConverter(ConversationMenuLabel)
+            .HighlightStyle(new Style(Color.Black, Color.Cyan, Decoration.Bold))
+            .AddChoices(Enum.GetValues<ConversationMenuChoice>()));
+        if (selection == ConversationMenuChoice.Back) return;
+        VoiceAgentMode agentMode = selection == ConversationMenuChoice.DottyConnected
+            ? VoiceAgentMode.Connected : VoiceAgentMode.Classic;
+        await new ConversationMode(robot, backend, text => AnsiConsole.MarkupLine(Markup.Escape(text)),
+            agentMode: agentMode, connectedTimeoutSeconds: connectedTimeoutSeconds).RunAsync(Shutdown.Token);
     }
 
     private static async Task MicrophoneAsync(StackChanClient robot)

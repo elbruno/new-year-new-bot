@@ -1,11 +1,13 @@
-// Goal: Keep independent, physically activated voice turns in one console mode.
-// Responsibilities: Serialize audio, own keyboard polling and settle cancellation without replay.
-// How it works: Refresh each boot/request baseline, await a new local gesture, then process one turn.
+// Goal: Keep independent, physically activated Dotty voice turns in one console mode.
+// Responsibilities: Preserve the selected agent mode, serialize audio, and settle cancellation without replay.
+// How it works: Refresh each boot/request baseline, await a new local gesture, then run one shared voice turn.
 using System.Diagnostics;
 using StackChan.RobotClient;
 
 internal sealed class ConversationMode(StackChanClient robot, HttpClient backend, Action<string> write,
-    Func<ConsoleKey?>? readKey = null, TimeSpan? pollingInterval = null)
+    Func<ConsoleKey?>? readKey = null, TimeSpan? pollingInterval = null,
+    VoiceAgentMode agentMode = VoiceAgentMode.Classic,
+    int connectedTimeoutSeconds = VoiceTurn.MaximumConnectedServerTimeoutSeconds)
 {
     private enum Control { None, Cancel, Exit, Stop }
     private int requestedControl;
@@ -17,7 +19,7 @@ internal sealed class ConversationMode(StackChanClient robot, HttpClient backend
 
     internal async Task RunAsync(CancellationToken shutdown)
     {
-        write("Conversation Mode: C - Cancel current operation | Escape - Main menu | S - Global STOP");
+        write($"Conversation Mode: Dotty {agentMode} | C - Cancel current operation | Escape - Main menu | S - Global STOP");
         using var inputLifetime = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
         Task input = PollKeysAsync(inputLifetime.Token);
         uint? boot = null;
@@ -89,11 +91,12 @@ internal sealed class ConversationMode(StackChanClient robot, HttpClient backend
                     VoiceTurnResponse? result = await VoiceTurn.RunAsync(
                         _ => Task.FromResult(capture),
                         async (receipt, token) => (await robot.DownloadMicrophonePcmAsync(
-                            receipt.BootId, receipt.RequestId, token)).Value, backend, cancellation.Token);
+                            receipt.BootId, receipt.RequestId, token)).Value, backend, cancellation.Token, agentMode,
+                        connectedTimeoutSeconds);
                     CheckControl(cancellation.Token);
                     if (result is not null)
                     {
-                        write($"You: {result.Transcript}\nStackChan: {result.Response}");
+                        write($"You: {result.Transcript}\nDotty: {result.Response}");
                         write($"Provider: {result.Provider}; turn {result.TurnId}");
                         if (result.TranscriptionMs is double stt) write($"Speech to Text: {stt:F0} ms");
                         if (result.AgentMs is double agent) write($"Agent: {agent:F0} ms");

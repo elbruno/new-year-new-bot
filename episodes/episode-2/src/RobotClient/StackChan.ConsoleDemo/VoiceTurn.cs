@@ -1,6 +1,6 @@
-// Goal: Bridge one operator-initiated robot capture to the voice backend.
-// Responsibilities: Submit captures, parse safe structured failures and settle speaker cancellation.
-// How it works: Bounded in-memory responses and boot-scoped observation prevent invalid uploads and replay.
+// Goal: Bridge one operator-initiated robot capture to the selected voice agent.
+// Responsibilities: Submit captures with mode-specific deadlines, parse safe failures, and settle speaker cancellation.
+// How it works: A mode header preserves the audio contract while bounded requests prevent invalid uploads and replay.
 using System.Net.Http.Json;
 using System.Text.Json;
 using StackChan.RobotClient;
@@ -24,11 +24,27 @@ internal sealed class SpeechPlaybackException(string state) : InvalidOperationEx
 internal static class VoiceTurn
 {
     internal const string ActivitySourceName = "StackChan.Console";
+    internal const int ClassicBackendTimeoutSeconds = 35;
+    internal const int ConnectedBackendGraceSeconds = 5;
+    internal const int MaximumConnectedServerTimeoutSeconds = 45;
     internal static readonly ActivitySource Activities = new(ActivitySourceName);
+
+    internal static TimeSpan BackendTimeout(VoiceAgentMode agentMode, int connectedTimeoutSeconds)
+    {
+        if (agentMode == VoiceAgentMode.Classic)
+            return TimeSpan.FromSeconds(ClassicBackendTimeoutSeconds);
+        if (agentMode != VoiceAgentMode.Connected ||
+            connectedTimeoutSeconds is < 1 or > MaximumConnectedServerTimeoutSeconds)
+            throw new ArgumentOutOfRangeException(nameof(connectedTimeoutSeconds),
+                $"Connected server timeout must be from 1 to {MaximumConnectedServerTimeoutSeconds} seconds.");
+        return TimeSpan.FromSeconds(connectedTimeoutSeconds + ConnectedBackendGraceSeconds);
+    }
+
     internal static async Task<VoiceTurnResponse?> RunAsync(
         Func<CancellationToken, Task<MicrophoneCaptureReceipt>> waitForCapture,
         Func<MicrophoneCaptureReceipt, CancellationToken, Task<MicrophonePcm>> download,
-        HttpClient backend, CancellationToken token)
+        HttpClient backend, CancellationToken token, VoiceAgentMode agentMode = VoiceAgentMode.Classic,
+        int connectedTimeoutSeconds = MaximumConnectedServerTimeoutSeconds)
     {
         MicrophoneCaptureReceipt capture = await waitForCapture(token);
         if (capture.State != "completed" || capture.SpeechDetected == false || capture.DownloadAvailable == false)
@@ -42,87 +58,105 @@ internal static class VoiceTurn
         using var content = new ByteArrayContent(wav);
         content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("audio/wav");
         using var request = new HttpRequestMessage(HttpMethod.Post, "api/conversation") { Content = content };
-        HttpResponseMessage reply;
-        try { reply = await backend.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token); }
+        request.Headers.TryAddWithoutValidation("X-StackChan-Agent-Mode", agentMode.ToString());
+        using var requestDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        requestDeadline.CancelAfter(BackendTimeout(agentMode, connectedTimeoutSeconds));
+        try
+        {
+            using HttpResponseMessage response = await backend.SendAsync(
+                request, HttpCompletionOption.ResponseHeadersRead, requestDeadline.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                string? code = response.StatusCode switch
+                {
+                    System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden => "authentication_failed",
+                    System.Net.HttpStatusCode.TooManyRequests => "rate_limited",
+                    System.Net.HttpStatusCode.GatewayTimeout => "provider_timeout",
+                    System.Net.HttpStatusCode.UnprocessableEntity => "empty_transcription",
+                    _ => "provider_error"
+                };
+                string? stage = "unknown";
+                string? transcript = null;
+                try
+                {
+                    byte[] errorBody = await ReadBoundedAsync(response.Content, 8192, requestDeadline.Token);
+                    using var error = JsonDocument.Parse(errorBody);
+                    if (error.RootElement.ValueKind == JsonValueKind.Object &&
+                        error.RootElement.TryGetProperty("error", out var applicationCode) &&
+                        applicationCode.ValueKind == JsonValueKind.String) code = applicationCode.GetString();
+                    if (error.RootElement.ValueKind == JsonValueKind.Object &&
+                        error.RootElement.TryGetProperty("stage", out var failedStage) &&
+                        failedStage.ValueKind == JsonValueKind.String) stage = failedStage.GetString();
+                    if (error.RootElement.ValueKind == JsonValueKind.Object &&
+                        error.RootElement.TryGetProperty("transcript", out var recognized) &&
+                        recognized.ValueKind == JsonValueKind.String) transcript = recognized.GetString();
+                }
+                catch (JsonException) { }
+                turn?.SetStatus(ActivityStatusCode.Error);
+                turn?.SetTag("voice.outcome", VoiceErrors.SafeCode(code));
+                throw new VoiceBackendException((int)response.StatusCode, code, stage, transcript);
+            }
+
+            VoiceTurnResponse? result;
+            try
+            {
+                result = JsonSerializer.Deserialize<VoiceTurnResponse>(
+                    await ReadBoundedAsync(response.Content, 2_000_000, requestDeadline.Token),
+                    new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            }
+            catch (Exception ex) when (ex is JsonException or NotSupportedException)
+            {
+                throw new InvalidOperationException("Voice backend returned an invalid response.");
+            }
+            if (result is null || string.IsNullOrWhiteSpace(result.TurnId) || string.IsNullOrWhiteSpace(result.Provider) ||
+                result.Transcript is null || result.Response is null || !result.AudioReceived)
+                throw new InvalidOperationException("Voice backend returned an invalid response.");
+            token.ThrowIfCancellationRequested();
+            if (result.Audio is not null && (result.SpeechStatus != "generated" || !SpeechWav.IsValid(result.Audio) ||
+                result.Provider != "Microsoft Foundry"))
+            {
+                string code = SpeechWav.ValidationError(result.Audio) ?? "invalid_speech_audio";
+                result = result with
+                {
+                    Audio = null,
+                    SpeechStatus = "failed",
+                    SpeechError = new(code, "synthesis", 502, VoiceErrors.Explain(code))
+                };
+            }
+            if (result.SpeechStatus == "generated" && result.Audio is null)
+                throw new InvalidOperationException("Voice backend omitted generated speech audio.");
+            if (result.SpeechStatus == "failed")
+            {
+                string code = VoiceErrors.SafeCode(result.SpeechError?.Code);
+                result = result with
+                {
+                    Audio = null,
+                    SpeechError = new(code, "synthesis", result.SpeechError?.HttpStatus ?? 502, VoiceErrors.Explain(code))
+                };
+            }
+            if (result.SpeechStatus is not ("failed" or "generated" or "not_configured"))
+                throw new InvalidOperationException("Voice backend returned an invalid speech status.");
+            turn?.SetTag("voice.turn_id", result.TurnId);
+            turn?.SetTag("voice.outcome", result.SpeechError?.Code ?? "completed");
+            if (result.SpeechStatus == "failed") turn?.SetStatus(ActivityStatusCode.Error);
+            return result;
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            turn?.SetTag("voice.outcome", "cancelled");
+            throw;
+        }
+        catch (OperationCanceledException) when (requestDeadline.IsCancellationRequested)
+        {
+            turn?.SetStatus(ActivityStatusCode.Error);
+            turn?.SetTag("voice.outcome", "provider_timeout");
+            throw new VoiceBackendException(504, "provider_timeout", "unknown");
+        }
         catch (OperationCanceledException)
         {
             turn?.SetTag("voice.outcome", "cancelled");
             throw;
         }
-        using HttpResponseMessage response = reply;
-        if (!response.IsSuccessStatusCode)
-        {
-            string? code = response.StatusCode switch
-            {
-                System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden => "authentication_failed",
-                System.Net.HttpStatusCode.TooManyRequests => "rate_limited",
-                System.Net.HttpStatusCode.GatewayTimeout => "provider_timeout",
-                System.Net.HttpStatusCode.UnprocessableEntity => "empty_transcription",
-                _ => "provider_error"
-            };
-            string? stage = "unknown";
-            string? transcript = null;
-            try
-            {
-                byte[] errorBody = await ReadBoundedAsync(response.Content, 8192, token);
-                using var error = JsonDocument.Parse(errorBody);
-                if (error.RootElement.ValueKind == JsonValueKind.Object &&
-                    error.RootElement.TryGetProperty("error", out var applicationCode) &&
-                    applicationCode.ValueKind == JsonValueKind.String) code = applicationCode.GetString();
-                if (error.RootElement.ValueKind == JsonValueKind.Object &&
-                    error.RootElement.TryGetProperty("stage", out var failedStage) &&
-                    failedStage.ValueKind == JsonValueKind.String) stage = failedStage.GetString();
-                if (error.RootElement.ValueKind == JsonValueKind.Object &&
-                    error.RootElement.TryGetProperty("transcript", out var recognized) &&
-                    recognized.ValueKind == JsonValueKind.String) transcript = recognized.GetString();
-            }
-            catch (JsonException) { }
-            turn?.SetStatus(ActivityStatusCode.Error);
-            turn?.SetTag("voice.outcome", VoiceErrors.SafeCode(code));
-            throw new VoiceBackendException((int)response.StatusCode, code, stage, transcript);
-        }
-        VoiceTurnResponse? result;
-        try
-        {
-            result = JsonSerializer.Deserialize<VoiceTurnResponse>(await ReadBoundedAsync(response.Content, 2_000_000, token),
-                new JsonSerializerOptions(JsonSerializerDefaults.Web));
-        }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException)
-        {
-            throw new InvalidOperationException("Voice backend returned an invalid response.");
-        }
-        if (result is null || string.IsNullOrWhiteSpace(result.TurnId) || string.IsNullOrWhiteSpace(result.Provider) ||
-            result.Transcript is null || result.Response is null || !result.AudioReceived)
-            throw new InvalidOperationException("Voice backend returned an invalid response.");
-        token.ThrowIfCancellationRequested();
-        if (result.Audio is not null && (result.SpeechStatus != "generated" || !SpeechWav.IsValid(result.Audio) ||
-            result.Provider != "Microsoft Foundry"))
-        {
-            string code = SpeechWav.ValidationError(result.Audio) ?? "invalid_speech_audio";
-            result = result with
-            {
-                Audio = null,
-                SpeechStatus = "failed",
-                SpeechError = new(code, "synthesis", 502, VoiceErrors.Explain(code))
-            };
-        }
-        if (result.SpeechStatus == "generated" && result.Audio is null)
-            throw new InvalidOperationException("Voice backend omitted generated speech audio.");
-        if (result.SpeechStatus == "failed")
-        {
-            string code = VoiceErrors.SafeCode(result.SpeechError?.Code);
-            result = result with
-            {
-                Audio = null,
-                SpeechError = new(code, "synthesis", result.SpeechError?.HttpStatus ?? 502, VoiceErrors.Explain(code))
-            };
-        }
-        if (result.SpeechStatus is not ("failed" or "generated" or "not_configured"))
-            throw new InvalidOperationException("Voice backend returned an invalid speech status.");
-        turn?.SetTag("voice.turn_id", result.TurnId);
-        turn?.SetTag("voice.outcome", result.SpeechError?.Code ?? "completed");
-        if (result.SpeechStatus == "failed") turn?.SetStatus(ActivityStatusCode.Error);
-        return result;
     }
 
     internal static async Task<(double TransferMs, double PlaybackMs)> PlayAsync(

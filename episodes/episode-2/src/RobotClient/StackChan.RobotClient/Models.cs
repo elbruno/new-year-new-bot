@@ -10,6 +10,12 @@ using System.Text.Json.Serialization;
 
 namespace StackChan.RobotClient;
 
+public enum VoiceAgentMode
+{
+    Classic,
+    Connected
+}
+
 public enum RobotAction
 {
     Neutral, Wink, Smile, LookUp, Sleep, Wake, Warning, Important, Sound,
