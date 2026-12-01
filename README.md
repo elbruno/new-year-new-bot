@@ -95,6 +95,15 @@ request and response contracts, examples, errors, and build availability
 aligned with the implementation, and publish the reference together with
 the corresponding firmware changes. Unrelated code changes need no API update.
 
+## License and attribution
+
+The [MIT License](LICENSE) covers original project-owned source code and
+written documentation only. It does not license third-party dependencies,
+fonts, artwork, audio, or trademarks. See
+[Third-party notices](THIRD-PARTY-NOTICES.md) for dependency references and
+the current asset and redistribution limitations. Rights to the concept
+illustration and provisional avatar artwork have not been verified.
+
 ---
 
 *A community project in progress. Hardware, software, schedule, and stream details will be shared as they’re confirmed.*

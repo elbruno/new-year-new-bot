@@ -26,6 +26,13 @@ December 1, 2026
 - [Firmware HTTP API](docs/firmware-http-api.md)
 - [Demo Code Map](docs/demo-code-map.md)
 
+## License and notices
+
+- [Project MIT License](../../LICENSE), for eligible project-owned source and
+  written documentation.
+- [Third-party notices](../../THIRD-PARTY-NOTICES.md), including firmware
+  dependency, font, artwork, audio, and trademark limitations.
+
 ## Source
 
 - [Firmware educational subset](firmware/usb-avatar/)

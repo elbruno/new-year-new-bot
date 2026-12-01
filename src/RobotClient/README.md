@@ -22,4 +22,6 @@ as private.
 
 The console depends on Spectre.Console 0.57.2, licensed under MIT:
 [upstream license](https://github.com/spectreconsole/spectre.console/blob/main/LICENSE.md).
-The public source does not assign a separate license to this project code.
+The [root project license](../../LICENSE) covers eligible project-owned source
+and documentation. See [third-party notices](../../THIRD-PARTY-NOTICES.md)
+for dependency and asset exceptions.
