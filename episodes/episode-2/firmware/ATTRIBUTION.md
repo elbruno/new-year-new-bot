@@ -18,5 +18,8 @@ The dependency list and versions are in
 [`usb-avatar/requirements.txt`](usb-avatar/requirements.txt). Third-party
 dependency licenses remain their respective owners' terms.
 
-No separate license is assigned here to the project's original source code.
-Do not infer that a dependency license applies to project source or assets.
+The [root project license](../../../LICENSE) covers eligible project-owned
+source and documentation only. It does not cover third-party dependencies,
+fonts, artwork, audio, or trademarks. See the
+[third-party notices](../../../THIRD-PARTY-NOTICES.md) before redistributing
+source or firmware outputs.

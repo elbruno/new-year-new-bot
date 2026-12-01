@@ -50,7 +50,10 @@ against the private stable 0.8.5 implementation. It is not a complete private
 application, firmware package, or installation record. Redistribution rights
 for project artwork and audio binaries are not verified, so those assets are
 omitted. See [firmware limitations](firmware/README.md) and
-[audio and avatar assets](docs/audio-assets.md).
+[audio and avatar assets](docs/audio-assets.md). The root [MIT License](../../LICENSE)
+covers eligible project-owned source and documentation only. See
+[third-party notices](../../THIRD-PARTY-NOTICES.md) for dependency, font,
+trademark, and asset exceptions.
 
 ## Configure local development
 

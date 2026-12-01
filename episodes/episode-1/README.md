@@ -70,3 +70,10 @@ project's custom C++ firmware and its local HTTP API.
 - [Episode 2: Build Its AI Brain with .NET and Aspire](https://aka.ms/newyearnewbot/2)
 - [Episode 3: Give Your Bot an Agentic Brain](https://aka.ms/newyearnewbot/3)
 - [Series website and updates](https://elbruno.github.io/new-year-new-bot/)
+
+## License and notices
+
+The [root MIT License](../../LICENSE) applies only to eligible project-owned
+source and written documentation. Review
+[third-party notices](../../THIRD-PARTY-NOTICES.md) for dependency, asset,
+font, and trademark exceptions.

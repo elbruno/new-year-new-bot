@@ -46,6 +46,9 @@ from their upstream sources and remain subject to their own licenses:
 [Pillow](https://github.com/python-pillow/Pillow), and
 [esptool](https://github.com/espressif/esptool).
 
-The avatar artwork inputs are project-created provisional assets, not official
-M5Stack or StackChan artwork. No separate license has been assigned to this
-project's source or artwork.
+The [root project license](../../../LICENSE) covers eligible project-owned
+source and documentation. It does not cover the avatar artwork, third-party
+dependencies, font resources, or trademarks. Redistribution rights for the
+provisional artwork have not been verified. See the
+[third-party notices](../../../THIRD-PARTY-NOTICES.md) before redistributing
+source or firmware outputs.

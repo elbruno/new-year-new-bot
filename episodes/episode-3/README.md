@@ -34,3 +34,10 @@ public sample. Episode 02's working voice pipeline remains documented in its
 
 Episode 03 examples are **coming soon**. No speculative agentic implementation
 is included on this resource page.
+
+## License and notices
+
+See the [project MIT License](../../LICENSE) and
+[third-party notices](../../THIRD-PARTY-NOTICES.md). The project license
+covers eligible original source and documentation only, not third-party
+dependencies, artwork, audio, fonts, or trademarks.
