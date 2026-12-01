@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+.aspire/
+microphone-recordings/
+firmware/.cache/
+firmware/assets/avatar/stackchan/
+firmware/usb-avatar/.pio/
+firmware/usb-avatar/.venv/
+firmware/usb-avatar/include/avatar_assets.h
+firmware/usb-avatar/include/wifi_setup_private.h
+firmware/usb-avatar/include/wifi_lab_private.h

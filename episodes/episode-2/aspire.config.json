@@ -1,0 +1,8 @@
+{
+  "appHost": {
+    "path": "src/StackChan.AppHost/StackChan.AppHost.csproj"
+  },
+  "sdk": {
+    "version": "17.0.0"
+  }
+}

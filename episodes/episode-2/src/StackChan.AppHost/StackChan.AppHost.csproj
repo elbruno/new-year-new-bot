@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AspireUseCliBundle>true</AspireUseCliBundle>
+    <UserSecretsId>NewYearNewBot.Episode02.AppHost</UserSecretsId>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" Version="17.0.0" />
+    <PackageReference Include="Aspire.Hosting.Dotnet" Version="17.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- #131 managed-host Windows exception only; it does not fix GHSA-f7vh-h5g3-7jrh, and macOS/other targets retain the audit. -->
+    <NuGetAuditSuppress Include="https://github.com/advisories/GHSA-f7vh-h5g3-7jrh"
+      Condition="$([MSBuild]::IsOSPlatform('Windows')) and ('$(RuntimeIdentifier)' == '' or $([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('win')))" />
+  </ItemGroup>
+
+  <Target Name="ValidateManagedSdkPin" BeforeTargets="PrepareForBuild">
+    <Message Importance="high" Text="Managed SDK selected: $(NETCoreSdkVersion) from $(MSBuildSDKsPath)." />
+    <Error Condition="'$(NETCoreSdkVersion)' != '11.0.100'"
+      Text="Managed builds require .NET SDK 11.0.100; selected $(NETCoreSdkVersion)." />
+  </Target>
+</Project>

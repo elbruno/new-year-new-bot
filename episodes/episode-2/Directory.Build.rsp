@@ -1,0 +1,5 @@
+# Goal: Keep repository CLI builds independent of cached MSBuild task factories.
+# Responsibilities: Disable node reuse without changing SDK pins or project builds.
+# How it works: MSBuild discovers this file for AppHost and coordinated traversal builds.
+# Mixed non-multithreaded and -mt builds can reuse an inline-task cache without an assembly path.
+-nodeReuse:false
