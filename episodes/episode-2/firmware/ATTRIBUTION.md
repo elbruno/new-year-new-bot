@@ -1,18 +1,22 @@
-# Firmware attribution
+# Firmware source and asset notices
 
-The avatar inputs are project-created provisional artwork derived from the
-[.NET Bot head illustration](https://github.com/dotnet/brand/blob/91845f6ddf2123b3bb1bfd1b6a386d9ce02b43aa/spot-illustrations/bot_head.png).
-The upstream [dotnet/brand license](https://github.com/dotnet/brand/blob/91845f6ddf2123b3bb1bfd1b6a386d9ce02b43aa/LICENSE)
-is CC0 1.0; separate trademark and brand guidelines may apply. The project
-owner confirmed permission to redistribute the four Listening, Thinking and
-Speaking interaction images included here. That permission is not a grant of
-a separate open-source license for the project artwork.
+No project avatar images or audio files are redistributed in this public
+sample. The source refers to expected asset locations, but provenance and
+redistribution rights for the prepared project artwork and audio variants
+have not been verified. No license is asserted for those omitted assets.
 
-Firmware dependencies include [M5Unified](https://github.com/m5stack/M5Unified)
-and [StackChan-BSP](https://github.com/m5stack/StackChan-BSP), both MIT licensed
-upstream. Other pinned dependencies, including M5GFX, Espressif32, PlatformIO,
-Pillow and esptool, remain subject to their own upstream licenses. These
-dependencies are downloaded by the build and are not vendored here.
+Firmware dependencies are resolved from their upstream package repositories
+and are not vendored here. Review the license and notices for each dependency
+before redistribution. The current source uses M5Unified and StackChan-BSP;
+their upstream repositories identify MIT licenses:
 
-No separate license has been assigned to this project's own source or artwork.
-Do not assume the upstream licenses apply to the project's original material.
+- https://github.com/m5stack/M5Unified
+- https://github.com/m5stack/StackChan-BSP
+
+The dependency list and versions are in
+[`usb-avatar/platformio.ini`](usb-avatar/platformio.ini) and
+[`usb-avatar/requirements.txt`](usb-avatar/requirements.txt). Third-party
+dependency licenses remain their respective owners' terms.
+
+No separate license is assigned here to the project's original source code.
+Do not infer that a dependency license applies to project source or assets.

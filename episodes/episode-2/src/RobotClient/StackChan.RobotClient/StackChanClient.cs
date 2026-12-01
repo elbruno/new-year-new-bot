@@ -14,7 +14,7 @@ using System.Text.Json.Serialization;
 namespace StackChan.RobotClient;
 
 /// <summary>Typed HTTP access to a StackChan on a trusted, isolated network.</summary>
-public sealed class StackChanClient
+public sealed partial class StackChanClient
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -155,7 +155,7 @@ public sealed class StackChanClient
     {
         var state = (await SendAsync<BspMotionState>(HttpMethod.Get, "/api/debug/motion-test", null, cancellationToken)).Value;
         if (state.BootId == 0 || state.Action is null || state.PhysicalResult != "unverified" ||
-            state.State is not ("idle" or "preparing" or "running" or "complete" or "stopped" or "failed" or "rejected" or "uncertain"))
+            state.State is not ("idle" or "preparing" or "running" or "complete" or "canceled" or "stopped" or "failed" or "rejected" or "uncertain"))
             throw new RobotException("Invalid BSP motion status.", code: "invalid_response");
         return state;
     }
@@ -206,6 +206,25 @@ public sealed class StackChanClient
             result.Value.State != "queued" || result.Value.PhysicalResult != "unverified")
             throw new RobotException("BSP motion receipt is invalid. Do not retry.", result.StatusCode,
                 "motion_uncertain", outcomeUncertain: true);
+        return result;
+    }
+
+    public async Task<RobotResult<BspMotionRequest>> ResetMotionStopAsync(BspMotionState expected,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        if (expected.BootId == 0 || expected.StopLatched != true || expected.RecoveryAvailable != true ||
+            expected.StopEpoch is null)
+            throw new ArgumentException("Explicit STOP recovery is not available.", nameof(expected));
+        var result = await SendAsync<BspMotionRequest>(HttpMethod.Post, "/api/debug/motion-test",
+            new { action = "reset_stop", bootId = expected.BootId, requestId = expected.RequestId,
+                stopEpoch = expected.StopEpoch.Value }, cancellationToken);
+        if (result.StatusCode != HttpStatusCode.Accepted || !result.Value.Accepted ||
+            result.Value.BootId != expected.BootId || result.Value.RequestId <= expected.RequestId ||
+            result.Value.Action != "reset_stop" || result.Value.State != "queued" ||
+            result.Value.PhysicalResult != "unverified")
+            throw new RobotException("STOP recovery receipt is invalid. Do not retry.", result.StatusCode,
+                code: "motion_uncertain", outcomeUncertain: true);
         return result;
     }
     public async Task<ScreenList> GetScreensAsync(CancellationToken cancellationToken = default) =>

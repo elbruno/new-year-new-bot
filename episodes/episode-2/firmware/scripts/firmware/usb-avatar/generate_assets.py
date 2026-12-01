@@ -11,7 +11,7 @@ Import("env")
 project = Path(env["PROJECT_DIR"])
 root = project.parent
 version = (project / "firmware-version.txt").read_text(encoding="ascii").strip()
-if version != "0.7.5":
-    raise ValueError("This source snapshot is pinned to firmware 0.7.5.")
+if version != "0.8.5":
+    raise ValueError("This source snapshot is pinned to firmware 0.8.5.")
 env.Append(CPPDEFINES=[("NETBOT_FIRMWARE_VERSION", '\\"' + version + '\\"')])
 subprocess.run([sys.executable, str(root / "scripts/avatar/export_device_assets.py")], check=True)

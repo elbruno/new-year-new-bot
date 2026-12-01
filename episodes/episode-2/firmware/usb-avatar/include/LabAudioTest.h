@@ -2,7 +2,7 @@
 // Responsibilities: Validate SD files or ephemeral speech, manage playback and expose master volume.
 // How it works:
 // 1. File names and WAV data are checked against supported bounds and format.
-// 2. Admitted files or uploaded buffers are played by the existing audio backend.
+// 2. Admitted files may wait for an expression start signal; uploads play normally.
 // 3. Playback and cleanup state are tracked for callers.
 #pragma once
 
@@ -30,6 +30,7 @@ inline bool audioTestFilename(const char* name) {
 }
 
 constexpr size_t kAudioFileLimit = 16;
+constexpr size_t kSdWavLimit = 1536 * 1024;
 constexpr size_t kAudioEntryLimit = 64;
 
 struct AudioFileList {
@@ -58,7 +59,7 @@ inline uint32_t audioLe32(const uint8_t* p) {
         (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
 }
 inline bool audioTestWav(const uint8_t* data, size_t size) {
-    if (!data || size < 48 || size > 256 * 1024 ||
+    if (!data || size < 48 || size > kSdWavLimit ||
         memcmp(data, "RIFF", 4) || audioLe32(data + 4) != size - 8 ||
         memcmp(data + 8, "WAVEfmt ", 8) || audioLe32(data + 16) != 16 ||
         audioLe16(data + 20) != 1 || audioLe16(data + 22) != 2 ||
@@ -110,12 +111,13 @@ public:
 
     bool active() const {
         return state == Queued || state == Loading || state == CancelingLoad ||
-            state == Playing || state == Canceling;
+            state == Prepared || state == Playing || state == Canceling;
     }
     const char* stateName() const {
         switch (state) {
             case Queued: return "queued";
             case Loading: return "loading";
+            case Prepared: return "loading";
             case CancelingLoad: return "canceling";
             case Playing: return "playing";
             case Canceling: return "canceling";
@@ -128,6 +130,9 @@ public:
     const char* error() const { return lastError; }
     uint32_t id() const { return requestId; }
     bool failed() const { return state == Failed; }
+    bool prepared() const { return state == Prepared; }
+    bool playing() const { return state == Playing; }
+    void allowStart(uint32_t id) { if (id == requestId) deferredStart = false; }
     bool speechPlaying() const { return uploaded && state == Playing; }
     bool resourceBusy() const { return uploadInFlight || active() || backend.fileListRunning() || backend.busy(); }
     bool startFileList() { return backend.startFileList(); }
@@ -146,7 +151,7 @@ public:
         else log->lose();
     }
 
-    const char* request(const char* value, bool quiet, uint32_t now) {
+    const char* request(const char* value, bool quiet, uint32_t now, bool holdStart = false) {
         if (!audioTestFilename(value)) return "invalid_filename";
         if (quiet) return "quiet";
         if (uploadInFlight || active() || backend.busy()) return "audio_busy";
@@ -154,6 +159,7 @@ public:
         ++requestId;
         strcpy(filename, value);
         lastError = nullptr;
+        deferredStart = holdStart;
         state = Queued;
         event(now, "REQUEST");
         return nullptr;
@@ -166,6 +172,7 @@ public:
         ++requestId;
         strcpy(filename, "voice");
         lastError = nullptr;
+        deferredStart = false;
         uploadInFlight = true;
         state = Queued;
         event(now, "UPLOAD");
@@ -235,6 +242,9 @@ public:
             }
             if (loadError) return fail(now, loadError);
             if (!audioTestWav(bytes, length)) return fail(now, "wav_unsupported");
+            state = Prepared;
+        }
+        if (state == Prepared && !deferredStart) {
             if (backend.busy()) return fail(now, "audio_busy");
             if (!backend.play(bytes, length)) return fail(now, "playback_failed");
             state = Playing;
@@ -253,7 +263,7 @@ public:
     }
 
 private:
-    enum State { Idle, Queued, Loading, CancelingLoad, Playing, Canceling, Complete, Canceled, Failed } state = Idle;
+    enum State { Idle, Queued, Loading, Prepared, CancelingLoad, Playing, Canceling, Complete, Canceled, Failed } state = Idle;
     AudioTestBackend& backend;
     char filename[65]{};
     uint8_t* bytes = nullptr;
@@ -261,6 +271,7 @@ private:
     uint32_t requestId = 0;
     const char* lastError = nullptr;
     bool uploadInFlight = false, uploaded = false, stopPending = false;
+    bool deferredStart = false;
 
     void cleanup() {
         if (bytes) backend.release(bytes);

@@ -17,6 +17,7 @@
 #include "DemoSensors.h"
 #include "DemoNfc.h"
 #include "LabDevice.h"
+#include "ExpressionFrameCache.h"
 #include "LabMenu.h"
 #include "LabPlatform.h"
 #include "LabUsbLog.h"
@@ -218,6 +219,7 @@ const char* motionTestStatus() {
         case State::Preparing: return "PREPARING (physical cutoff)";
         case State::Running: return "RUNNING";
         case State::Complete: return "COMPLETED (UNVERIFIED)";
+        case State::Canceled: return "CANCELED";
         case State::Stopped: return "STOP REQUESTED";
         case State::Failed: return "FAILED";
         case State::Rejected: return "REJECTED";
@@ -262,6 +264,7 @@ const char* startBspMotionTest(lab::BspMotionTest::Action action, bool reserved 
         return "physical_safety_unavailable";
     }
     if (!reserved && !bspMotionTest.reserve(action)) return "test_busy_failed_or_stopped";
+    if (bspMotionTest.settlePendingCancel(millis(), motionTestLog)) return nullptr;
     const uint32_t bootId = labDevice.runtime.snapshot().bootId;
     const bool alreadyInitialized = bspInitialized;
     motionTestLog(millis(), "START experiment=%s bootId=%lu version=%s "
@@ -270,7 +273,12 @@ const char* startBspMotionTest(lab::BspMotionTest::Action action, bool reserved 
         NETBOT_FIRMWARE_VERSION);
     motionTestLog(millis(), "BSP_INIT_START requested=%u already_initialized=%u",
         !alreadyInitialized, alreadyInitialized);
-    if (labDevice.bspYawStop.load()) {
+    const bool recovery = action == lab::BspMotionTest::Action::ResetStop;
+    if (recovery && !bspInitialized) {
+        bspMotionTest.rejectPending("servo_uart_unavailable");
+        return "servo_uart_unavailable";
+    }
+    if (!recovery && labDevice.bspYawStop.load()) {
         bspMotionTest.cancelPending();
         return "test_stopped";
     }
@@ -388,6 +396,7 @@ bool drawnIdle = false;
 uint8_t drawnMotionIndex = UINT8_MAX;
 lab::IdleEyes drawnIdleEyes = lab::IdleEyes::Neutral;
 uint16_t avatarPreviewPixels[320 * 4];
+lab::ExpressionFrameCache expressionFrameCache;
 lab::PettingAnimation drawnPettingAnimation = lab::PettingAnimation::Current;
 uint8_t drawnPettingStage = 0;
 int drawnGrumpyOffset = 0;
@@ -749,6 +758,47 @@ bool sameBrightnessStatus(const lab::DisplayBrightnessStatus& left,
 }
 
 // Render the active page from snapshots shared with the HTTP and device runtime.
+const uint16_t* personalityBasePixels(lab::Behavior behavior) {
+    switch (behavior) {
+        case lab::Behavior::Dinosaur: return avatar_personality_dinosaur_base[0];
+        case lab::Behavior::Dance: return avatar_personality_dance_base[0];
+        case lab::Behavior::BreakTime: return avatar_personality_break_time_base[0];
+        case lab::Behavior::Reminder: return avatar_personality_reminder_base[0];
+        case lab::Behavior::ImportantNotification: return avatar_personality_important_notification_base[0];
+        case lab::Behavior::Celebration: return avatar_personality_celebration_base[0];
+        default: return nullptr;
+    }
+}
+
+void drawPersonalityMouth(lab::Behavior behavior, uint8_t frame) {
+    if (behavior == lab::Behavior::Dinosaur)
+        M5.Display.pushImage(avatar_personality_dinosaur_x, avatar_personality_dinosaur_y,
+            avatar_personality_dinosaur_width, avatar_personality_dinosaur_height,
+            avatar_personality_dinosaur_mouth[frame]);
+    else if (behavior == lab::Behavior::Dance)
+        M5.Display.pushImage(avatar_personality_dance_x, avatar_personality_dance_y,
+            avatar_personality_dance_width, avatar_personality_dance_height,
+            avatar_personality_dance_mouth[frame]);
+}
+
+void drawDanceNotes(uint32_t owner, uint32_t elapsed, bool invalidated) {
+    static uint32_t drawnOwner = 0;
+    static uint8_t drawnFrame = UINT8_MAX;
+    const uint8_t frame = (elapsed / 250) % 4;
+    if (!invalidated && owner == drawnOwner && frame == drawnFrame) return;
+    drawnOwner = owner;
+    drawnFrame = frame;
+    M5.Display.fillRect(242, 90, 46, 60, 0);
+    for (int i = 0; i < 2; ++i) {
+        const int x = 247 + i * 19;
+        const int y = 101 + (frame + i) % 4 * 3;
+        const uint16_t color = i ? 0x4EAF : 0xAD5F;
+        M5.Display.fillRoundRect(x, y + 15, 8, 6, 3, color);
+        M5.Display.fillRect(x + 6, y, 2, 18, color);
+        M5.Display.fillRect(x + 6, y, 7, 3, color);
+    }
+}
+
 void drawLab(uint32_t now) {
     lab::NotificationSnapshot notification;
     {
@@ -774,6 +824,9 @@ void drawLab(uint32_t now) {
     lab::NotificationCue pettingCue;
     lab::PettingAnimationState pettingAnimation;
     lab::ConversationInteraction::State interaction;
+    lab::Behavior personality = lab::Behavior::None;
+    uint32_t personalityId = 0, personalityStartedAt = 0;
+    bool personalityAudioPlaying = false;
     uint32_t stopGeneration;
     lab::DisplayBrightnessStatus brightness{};
     bool brightnessAvailable = false;
@@ -788,6 +841,13 @@ void drawLab(uint32_t now) {
         pettingCue = labDevice.runtime.pettingSound();
         pettingAnimation = labDevice.runtime.pettingAnimationState();
         interaction = labDevice.conversationInteraction.state();
+        if (labDevice.runtime.behavior.visible()) {
+            personality = labDevice.runtime.behavior.behavior();
+            personalityId = labDevice.runtime.behavior.id();
+            personalityStartedAt = labDevice.runtime.behavior.startedAt();
+            personalityAudioPlaying = labDevice.audioTest &&
+                labDevice.runtime.behavior.ownedAudioPlaying(*labDevice.audioTest);
+        }
         stopGeneration = labDevice.runtime.stopGeneration();
     }
     if (labMenu.page == lab::Page::Settings || labMenu.page == lab::Page::DisplayStatus)
@@ -829,7 +889,7 @@ void drawLab(uint32_t now) {
         bool faceReplaced = false;
         // The banner covers the strip area, so the strip shows only while no banner does.
         const bool banner = runtimeError || indicator != lab::Indicator::None;
-        labMenu.faceProtected = banner || localStopPending || !strcmp(snapshot.motion.stopResult, "pending") ||
+        labMenu.faceProtected = personality != lab::Behavior::None || banner || localStopPending || !strcmp(snapshot.motion.stopResult, "pending") ||
             shutdownPending || shutdownIssued || notification.active ||
             notification.restoreRequested || notification.receipt != lab::NotificationReceipt::None;
         const bool faceStopVisible = labMenu.faceStopVisible();
@@ -843,10 +903,11 @@ void drawLab(uint32_t now) {
             pettingAnimation.sequenceStage == 3 &&
             pettingAnimation.animation == lab::PettingAnimation::Grumpy;
         const auto bspState = bspMotionTest.state();
-        const bool motionVisualBlocked = banner || localStopPending || shutdownPending ||
+        const bool conversationVisualBlocked = banner || localStopPending || shutdownPending ||
             shutdownIssued || notification.active || notification.restoreRequested ||
             notification.receipt != lab::NotificationReceipt::None || pettingAnimation.active ||
-            snapshot.state == lab::CommandState::Accepted ||
+            snapshot.state == lab::CommandState::Accepted || personality != lab::Behavior::None;
+        const bool motionVisualBlocked = conversationVisualBlocked ||
             labDevice.bspYawStop.load(std::memory_order_acquire);
         if (motionVisualBlocked ||
             (bspState != lab::BspMotionTest::State::Preparing &&
@@ -855,7 +916,7 @@ void drawLab(uint32_t now) {
         const bool motionVisualActive = motionExpression != lab::BspMotionTest::Action::None &&
             bspState == lab::BspMotionTest::State::Running && bspMotionTest.gestureSubmitted();
         uint8_t listeningVisual = 0;
-        if (!motionVisualBlocked && interactiveListening.phase() != InteractiveListening::Phase::Idle &&
+        if (!conversationVisualBlocked && interactiveListening.phase() != InteractiveListening::Phase::Idle &&
             interactiveListening.phase() != InteractiveListening::Phase::Cleanup && labDevice.microphoneCapture) {
             lab::MicrophoneCaptureSnapshot capture;
             if (labDevice.microphoneCapture->snapshot(
@@ -871,7 +932,7 @@ void drawLab(uint32_t now) {
             drawnPage = lab::Page::Network;
         }
         interactiveListening.setVisualPhase(listeningVisual);
-        const auto visual = (!motionVisualBlocked && !motionVisualActive && !listeningVisual) ?
+        const auto visual = (!conversationVisualBlocked && !motionVisualActive && !listeningVisual) ?
             interaction : lab::ConversationInteraction::State::Idle;
         if (visual != drawnConversationVisual) drawnPage = lab::Page::Network;
         if (!motionVisualActive && drawnMotionExpression != lab::BspMotionTest::Action::None) {
@@ -938,6 +999,34 @@ void drawLab(uint32_t now) {
                 drawnPettingStage = 0;
                 drawnIdle = false;
             }
+        } else if (personality != lab::Behavior::None && !banner && !localStopPending &&
+                   !labDevice.bspYawStop.load()) {
+            const bool angry = personality == lab::Behavior::AngryChihuahua;
+            const int offset = angry ? grumpyShakeOffset(
+                {true, lab::PettingAnimation::Grumpy, personalityStartedAt, 3}, now) : 0;
+            const uint8_t frame = (personality == lab::Behavior::Dance ||
+                (personality == lab::Behavior::Dinosaur && personalityAudioPlaying)) ?
+                static_cast<uint8_t>(((now - personalityStartedAt) / avatar_personality_frame_ms) % 2) : 0;
+            const auto redraw = expressionFrameCache.update(personalityId, angry ? offset : frame,
+                drawnPage != lab::Page::Face);
+            if (redraw.background) {
+                M5.Display.pushImage(0, 0, 320, 240, avatar_neutral);
+                invalidateStatusStrip();
+                faceReplaced = true;
+            }
+            if (redraw.face) {
+                if (const auto* pixels = personalityBasePixels(personality)) {
+                    if (redraw.background)
+                        M5.Display.pushImage(kGrumpyX, kGrumpyY, kGrumpyWidth, kGrumpyHeight, pixels);
+                    if (!redraw.background || frame) drawPersonalityMouth(personality, frame);
+                } else if (angry) drawGrumpyFrame(offset);
+                else drawPettingExpression(2);
+                lastPettingFrameAt = now;
+                drawnIdle = false;
+                drawnPettingStage = 2;
+            }
+            if (personality == lab::Behavior::Dance)
+                drawDanceNotes(personalityId, now - personalityStartedAt, redraw.background);
         } else if (motionVisualActive) {
             if (!motionExpressionStarted) {
                 motionExpressionStartedAt = now;
@@ -1015,7 +1104,7 @@ void drawLab(uint32_t now) {
         } else if (drawnIdle || drawnPage != lab::Page::Face || labDrawn != expression ||
                    drawnIndicator != indicator || drawnRuntimeError != runtimeError ||
                    drawnArmTorqueFault != armTorqueFault ||
-                   drawnPettingAnimation != lab::PettingAnimation::Current) {
+                   drawnPettingAnimation != lab::PettingAnimation::Current || drawnPettingStage != 0) {
             M5.Display.pushImage(0, 0, 320, 240, labPixels(expression));
             faceReplaced = true;
             invalidateStatusStrip();
@@ -1483,7 +1572,7 @@ void syncNotificationPage(uint32_t now) {
 void publishFaceControls(uint32_t now) {
     std::lock_guard<std::mutex> lock(labDevice.mutex);
     const auto notification = labDevice.notification.snapshot(now);
-    labMenu.faceProtected = localStopPending || labDevice.stopRequested || shutdownPending || shutdownIssued || notification.active ||
+    labMenu.faceProtected = labDevice.runtime.behavior.busy() || localStopPending || labDevice.stopRequested || shutdownPending || shutdownIssued || notification.active ||
         notification.restoreRequested || notification.receipt != lab::NotificationReceipt::None ||
         labDevice.runtime.snapshot().error || labDevice.runtime.overlay() != lab::Indicator::None;
     labDevice.uiFaceStopVisible = labMenu.faceStopVisible();
@@ -1496,11 +1585,13 @@ bool pettingFaceEligible(uint32_t now) {
     const auto notification = labDevice.notification.snapshot(now);
     const auto value = labDevice.runtime.snapshot();
     return labMenu.page == lab::Page::Face &&
+        !labDevice.runtime.behavior.busy() && !labDevice.behaviorVisualBusy &&
         motionExpression == lab::BspMotionTest::Action::None &&
         !localStopPending && !labDevice.stopRequested &&
         !shutdownPending && !shutdownIssued && !notification.active && !notification.restoreRequested &&
         notification.receipt == lab::NotificationReceipt::None &&
-        !value.error && value.motion.state != lab::MotionState::Fault &&
+        !value.error && (value.motion.state != lab::MotionState::Fault ||
+            labDevice.runtime.bspStopRecovered()) &&
         labDevice.runtime.overlay() == lab::Indicator::None;
 }
 
@@ -1552,6 +1643,14 @@ bool labChoice(const lab::Button& button, uint32_t now,
                const lab::NotificationIdentity* remoteIdentity = nullptr,
                lab::InteractionOrigin origin = lab::InteractionOrigin::Unknown) {
     if (shutdownIssued) return false;
+    {
+        std::lock_guard<std::mutex> lock(labDevice.mutex);
+        if ((labDevice.runtime.behavior.busy() || labDevice.behaviorVisualBusy) && button.choice != lab::MenuChoice::Stop &&
+            button.choice != lab::MenuChoice::Quiet && button.choice != lab::MenuChoice::PowerOff) {
+            localError = "behavior_busy";
+            return false;
+        }
+    }
     const bool bspYawChoice = button.choice == lab::MenuChoice::BspYawPositive ||
         button.choice == lab::MenuChoice::BspYawNegative ||
         button.choice == lab::MenuChoice::BspPitchUp || button.choice == lab::MenuChoice::BspPitchDown;
@@ -1952,6 +2051,7 @@ void setup() {
     labPlatform.remoteLog = &remoteLog;
 #if !defined(NETBOT_TEST_BUILD)
     audioTest.log = &remoteLog;
+    labDevice.runtime.behavior.log = &remoteLog;
 #endif
 #if defined(NETBOT_MANUAL_AXIS_DIAGNOSTIC) && !defined(NETBOT_TEST_BUILD)
     labDevice.initializeDiagnosticStop(labDevice.runtime.snapshot().bootId, &defaultMotion.bus,
@@ -2029,6 +2129,7 @@ void InteractiveListening::begin(uint32_t now, const lab::ScreenGestureEvent& ge
     const bool busAvailable = !demoNfc.isBusy() && demoNfc.busKnown() &&
         (!labPlatform.camera || !labPlatform.camera->isBusy());
     if (phase_ != Phase::Idle || !capture || !ordinaryFace ||
+        labDevice.runtime.behavior.busy() || labDevice.behaviorVisualBusy ||
         labDevice.conversationInteraction.state() != lab::ConversationInteraction::State::Idle ||
         !gesture.startedOnFace || stopArea || gesture.pageRevision != labMenu.revision ||
         gesture.notificationRevision != notification.identity.revision ||
@@ -2312,6 +2413,12 @@ void updateSensorPipeline(uint32_t now, bool ordinaryFace) {
     const bool stopped = stopEpoch != observedStopEpoch;
     interactiveListening.update(now, topBusAvailable, stopped, quiet, ordinaryFace);
     conversationRgbStopped = conversationRgbStopped || stopped || stopRequested || localStopPending;
+    {
+        std::lock_guard<std::mutex> lock(labDevice.mutex);
+        labDevice.behaviorVisualBusy = labDevice.runtime.behavior.updateRgb(now, demoSensors,
+            stopped || stopRequested || localStopPending, quiet, topBusAvailable,
+            labMenu.page == lab::Page::Rgb, topTouchPetting.enabled() && ordinaryFace);
+    }
     if (interaction != lab::ConversationInteraction::State::Idle &&
         interactiveListening.phase() == InteractiveListening::Phase::Idle && !quiet && !conversationRgbStopped) {
         const uint8_t step = static_cast<uint8_t>((now / 400) % 4);
@@ -2526,6 +2633,13 @@ void loop() {
     M5.update();
     const uint32_t now = millis();
     updateBattery(now);
+    {
+        std::lock_guard<std::mutex> lock(labDevice.mutex);
+        labDevice.runtime.behaviorIncompatible =
+            labDevice.conversationInteraction.state() != lab::ConversationInteraction::State::Idle ||
+            (labDevice.microphoneCapture && labDevice.microphoneCapture->resourceBusy()) ||
+            shutdownPending || shutdownIssued || localStopPending || labMenu.page != lab::Page::Face;
+    }
     labDevice.tick(now);
 #if !defined(NETBOT_TEST_BUILD)
     {
@@ -2547,6 +2661,9 @@ void loop() {
     {
         std::lock_guard<std::mutex> lock(labDevice.mutex);
         labDevice.motionTestReady = peripheralsReady && !labDevice.manualActive();
+        labDevice.motionTestInitialized = bspInitialized;
+        labDevice.motionTestUartReady = bspInitialized || defaultMotion.bus.canReserveForOfficialBsp();
+        labDevice.motionTestHomeReady = homeAvailable;
         testAction = labDevice.pendingMotionTest;
         labDevice.pendingMotionTest = MotionTestAction::None;
     }
@@ -2556,13 +2673,16 @@ void loop() {
             testAction == MotionTestAction::ShakeNo || testAction == MotionTestAction::Dance ||
             testAction == MotionTestAction::GrumpyShake;
         bool gestureVisualReady = true;
+        bool personalityGesture = false;
         if (hasGestureFace) {
             std::lock_guard<std::mutex> lock(labDevice.mutex);
-            gestureVisualReady = pettingFaceEligible(now) &&
-                !labDevice.runtime.pettingAnimationState().active &&
-                labDevice.runtime.snapshot().state != lab::CommandState::Accepted;
+            personalityGesture = labDevice.runtime.behavior.ownsBspRequest(bspMotionTest.requestId());
+            gestureVisualReady = personalityGesture ?
+                !labDevice.runtime.behaviorIncompatible :
+                pettingFaceEligible(now) && !labDevice.runtime.pettingAnimationState().active &&
+                    labDevice.runtime.snapshot().state != lab::CommandState::Accepted;
         }
-        if (labDevice.bspYawStop.load()) {
+        if (testAction != MotionTestAction::ResetStop && labDevice.bspYawStop.load()) {
             bspMotionTest.cancelPending();
             error = "test_stopped";
         } else if (!peripheralsReady || labDevice.manualActiveSafe() || !labPlatform.motionTestNetworkReady()) {
@@ -2574,7 +2694,7 @@ void loop() {
             bspMotionTest.rejectPending(error);
         } else {
             error = startBspMotionTest(testAction, true, testAction == MotionTestAction::GrumpyShake);
-            if (!error) selectMotionExpression(testAction);
+            if (!error && !personalityGesture) selectMotionExpression(testAction);
         }
         if (error) motionTestLog(now, "REJECTED source=http_test experiment=%s reason=%s",
             lab::BspMotionTest::actionName(testAction), error);

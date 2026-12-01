@@ -12,6 +12,7 @@
 #include "LabNotification.h"
 #include "IdleRecipes.h"
 #include "LabAudioTest.h"
+#include "ExpressiveBehavior.h"
 
 namespace lab {
 
@@ -101,6 +102,31 @@ public:
     }
 
     void setPettingAudio(AudioTest* test) { pettingAudio = test; }
+    ExpressiveBehavior behavior;
+    bool behaviorIncompatible = false;
+    bool bspStopRecoverable() const {
+        const auto m = motion.snapshot();
+        return !stopping && m.error && !strcmp(m.error, "motion_config_required");
+    }
+    void acknowledgeBspStop(uint32_t epoch) {
+        if (epoch == stopRevision && bspStopRecoverable()) bspRecoveryEpoch = epoch;
+    }
+    bool bspStopRecovered() const {
+        return bspStopRecoverable() && bspRecoveryEpoch == stopRevision;
+    }
+    const char* requestBehavior(Behavior value, bool occupied = false) {
+        if (!pettingAudio) return "audio_unavailable";
+        const auto m = motion.snapshot();
+        const bool recoveredBsp = bspStopRecovered();
+        if (stopping || (stopRevision && m.error &&
+                !recoveredBsp) || m.state == MotionState::Stopping ||
+            (m.state == MotionState::Fault && !recoveredBsp)) return "stopped";
+        const char* result = behavior.request(value, ledger.bootId(), stopRevision, quiet,
+            occupied || ledger.busy() || pettingActive || notificationSoundActive || cueBusy(clock) ||
+            pettingAudio->resourceBusy(), false, clock);
+        if (!result) cancelCues();
+        return result;
+    }
 
     void resetBoot(uint32_t boot, uint32_t now) {
         cancelPettingAudio(now);
@@ -173,6 +199,7 @@ public:
 
     NotificationCue notificationSound(uint32_t now) {
         if (quiet) return NotificationCue::Quiet;
+        if (behavior.busy()) return NotificationCue::Busy;
         if (stopping || ledger.busy() || notificationSoundActive || cueBusy(now) ||
             (pettingAudio && pettingAudio->active()))
             return NotificationCue::Busy;
@@ -214,6 +241,7 @@ public:
 
 private:
     Admission admitChecked(const Command& command, bool local) {
+        if (behavior.busy()) return {409, "behavior_busy", false};
         if (stopping) return {409, "stopping", false};
         if (motion.observationPending() && requiresMotion(command.action))
             return {409, "observation_busy", false};
@@ -360,6 +388,9 @@ public:
             pettingEnthusiastic = stage == 2;
             if (stage == 1) pettingWindowAt = now;
             if (stage == 3) {
+                if (pettingAudio)
+                    personalityPetting = !behavior.request(Behavior::AngryChihuahua, ledger.bootId(), stopRevision,
+                        quiet, false, true, now);
                 pettingCount = 0;
                 pettingCooldown = true;
                 pettingCooldownAt = now;
@@ -379,6 +410,7 @@ public:
         return {pettingActive, pettingAnimation, pettingStartedAt, pettingSequenceStage};
     }
     void cancelPetting(uint32_t now, bool soundOnly = false) {
+        if (personalityPetting && behavior.busy()) behavior.cancel(ledger.bootId(), behavior.id());
         cancelPettingAudio(now);
         if (!pettingActive) return;
         pettingCue = NotificationCue::NotRequested;
@@ -404,8 +436,15 @@ public:
             cancelNotificationSound();
         motion.debugContext(now, ledger.command().commandId);
         motion.tick(now);
+        if (pettingAudio)
+            behavior.tick(now, ledger.bootId(), stopRevision, stopping, quiet,
+                behaviorIncompatible, *pettingAudio, motion);
+        if (personalityPetting && pettingActive &&
+            (!behavior.busy() || !strcmp(behavior.stateName(), "canceling")))
+            cancelPetting(now);
+        if (!pettingActive) personalityPetting = false;
         if (stopping) { stop(now, true); return; }
-        if (pettingActive && motion.snapshot().state == MotionState::Fault) {
+        if (pettingActive && motion.snapshot().state == MotionState::Fault && !bspStopRecovered()) {
             cancelPetting(now);
             return;
         }
@@ -459,7 +498,7 @@ public:
                     if (quiet) pettingCue = NotificationCue::Quiet;
                     else if (!audio.available()) pettingCue = NotificationCue::Unavailable;
                     else if (pettingSequenceStage == 3 && pettingAudio) {
-                        const char* error = pettingAudio->request("pet-grumpy.wav", quiet, now);
+                        const char* error = pettingAudio->request("pet-grumpy.wav", quiet, now, personalityPetting);
                         if (!error) pettingAudioId = pettingAudio->id();
                         else {
                             pettingAudio->logRejection("pet-grumpy.wav", error, now);
@@ -474,6 +513,7 @@ public:
                         pettingSecond = pettingAnimation != PettingAnimation::Grumpy;
                     }
                 }
+                if (personalityPetting) behavior.attachExternalAudio(pettingAudioId);
             }
             if (!quiet && (command.action == Action::Sound ||
                 (routineAction(command.action) && audio.available()))) {
@@ -508,7 +548,7 @@ public:
         if (routineAction(command.action) && elapsed < command.durationMs)
             avatar.visible = elapsed >= command.durationMs * 2 / 3 ? Expression::Smile :
                 elapsed >= command.durationMs / 3 ? Expression::Wink : Expression::Smile;
-        if (elapsed >= command.durationMs) {
+        if (elapsed >= command.durationMs && !(personalityPetting && behavior.busy())) {
             if (requiresMotion(command.action) && motion.snapshot().state != MotionState::Ready)
                 finish(now, "motion_timeout");
             else finish(now, nullptr);
@@ -612,6 +652,7 @@ private:
     bool started = false;
     bool pettingCommand = false;
     bool pettingActive = false;
+    bool personalityPetting = false;
     bool pettingSecond = false;
     bool pettingEnthusiastic = false;
     PettingAnimation pettingAnimation = PettingAnimation::Current;
@@ -640,7 +681,7 @@ private:
     static constexpr uint8_t kLogCapacity = 16;
     RuntimeLogEvent logs[kLogCapacity]{};
     uint8_t logHead = 0, logCount = 0;
-    uint32_t clock = 0, droppedLogs = 0;
+    uint32_t clock = 0, droppedLogs = 0, bspRecoveryEpoch = UINT32_MAX;
 
     bool cueBusy(uint32_t now) const {
         return homeNotes || captureNotes || wifiNotes ||
@@ -683,6 +724,7 @@ private:
     }
 
     void tickCues(uint32_t now) {
+        if (behavior.busy()) return;
         if ((!homeNotes && !captureNotes && !wifiNotes) || notificationSoundActive ||
             (pettingAudio && pettingAudio->active()) ||
             (startupSoundPlayed && now - startupSoundAt < 320)) return;

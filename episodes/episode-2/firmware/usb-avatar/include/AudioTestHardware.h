@@ -152,7 +152,7 @@ private:
         File file = SD.open(path, FILE_READ);
         if (!file || file.isDirectory()) { file.close(); resultError = "audio_read_failed"; return; }
         const size_t size = file.size();
-        if (size < 48 || size > 256 * 1024) {
+        if (size < 48 || size > kSdWavLimit) {
             file.close(); resultError = "wav_unsupported"; return;
         }
         uint8_t* data = static_cast<uint8_t*>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));

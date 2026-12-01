@@ -265,7 +265,7 @@ public:
         config.send_wait_timeout = 5;
 #if defined(NETBOT_WIFI_LAB) && !defined(NETBOT_LESSON_EXAMPLES) && \
     !defined(NETBOT_MANUAL_AXIS_DIAGNOSTIC) && !defined(NETBOT_TWO_AXIS_TEST) && !defined(NETBOT_YAW_BENCH)
-        config.max_uri_handlers = 54;
+        config.max_uri_handlers = 57;
 #else
         config.max_uri_handlers = 32;
 #endif
@@ -288,6 +288,8 @@ public:
             {"/api/debug/motion-test", HTTP_POST}, {"/api/debug/motion-test", HTTP_GET},
             {"/api/debug/audio-test", HTTP_POST}, {"/api/debug/audio-test", HTTP_GET},
             {"/api/debug/audio-files", HTTP_GET},
+            {"/api/expressions", HTTP_GET}, {"/api/expressions", HTTP_POST},
+            {"/api/expressions/cancel", HTTP_POST},
             {"/api/audio/play", HTTP_POST}, {"/api/audio/cancel", HTTP_POST},
             {"/api/audio/volume", HTTP_GET}, {"/api/audio/volume", HTTP_POST},
             {"/api/conversation/visual", HTTP_POST},
@@ -847,6 +849,78 @@ private:
         snprintf(json, sizeof(json), "{\"volume\":%u}", static_cast<unsigned>(volume));
         return reply(request, 200, json);
     }
+    esp_err_t expressionReply(httpd_req_t* request, int code) {
+        const auto& value = device.runtime.behavior;
+        const auto* definition = behaviorDefinition(value.behavior());
+        char json[768];
+        snprintf(json, sizeof(json),
+            "{\"bootId\":%lu,\"requestId\":%lu,\"behavior\":%s%s%s,\"state\":\"%s\","
+            "\"error\":%s%s%s,\"motionError\":%s%s%s,"
+            "\"cancellation\":\"%s\",\"motionSettlement\":\"%s\",\"restorationPending\":%s,"
+            "\"available\":[\"angry-chihuahua\",\"happy\",\"dance\",\"dinosaur\",\"break-time\","
+            "\"reminder\",\"important-notification\",\"celebration\"]}",
+            static_cast<unsigned long>(device.runtime.snapshot().bootId),
+            static_cast<unsigned long>(value.id()),
+            definition ? "\"" : "", definition ? definition->id : "null", definition ? "\"" : "",
+            value.stateName(), value.error() ? "\"" : "", value.error() ? value.error() : "null",
+            value.error() ? "\"" : "", value.motionError() ? "\"" : "",
+            value.motionError() ? value.motionError() : "null", value.motionError() ? "\"" : "",
+            value.cancellation(), value.motionSettlement(), device.behaviorVisualBusy ? "true" : "false");
+        return reply(request, code, json);
+    }
+    esp_err_t expressionState(httpd_req_t* request) {
+        if (strchr(request->uri, '?')) return reply(request, 400, "{\"error\":\"invalid_expression_query\"}");
+        auto lock = httpLock(device.mutex);
+        if (!lock.owns_lock()) return busy(request);
+        return expressionReply(request, 200);
+    }
+    esp_err_t expressionRequest(httpd_req_t* request, const char* body, size_t length, bool cancel) {
+        if (strchr(request->uri, '?') || !flatJson(body, length))
+            return reply(request, 400, "{\"error\":\"invalid_expression_request\"}");
+        const char* end = nullptr;
+        cJSON* root = cJSON_ParseWithLengthOpts(body, length, &end, false);
+        const char* const startKeys[] = {"bootId", "behavior"};
+        const char* const cancelKeys[] = {"bootId", "requestId"};
+        uint32_t boot = 0, id = 0;
+        const auto* field = root ? cJSON_GetObjectItemCaseSensitive(root, "behavior") : nullptr;
+        const auto behavior = cJSON_IsString(field) ? behaviorFromId(field->valuestring) : Behavior::None;
+        const bool valid = cJSON_IsObject(root) && jsonEnd(end, body + length) &&
+            exactKeys(root, cancel ? cancelKeys : startKeys, 2) &&
+            unsignedField(root, "bootId", boot) &&
+            (cancel ? unsignedField(root, "requestId", id) : behavior != Behavior::None);
+        cJSON_Delete(root);
+        if (!valid) return reply(request, 400, "{\"error\":\"invalid_expression_request\"}");
+        auto lock = httpLock(device.mutex);
+        if (!lock.owns_lock()) return busy(request);
+        if (boot != device.runtime.snapshot().bootId)
+            return reply(request, 409, "{\"error\":\"boot_changed\"}");
+        if (cancel) {
+            if (!device.runtime.behavior.cancel(boot, id))
+                return reply(request, 409, "{\"error\":\"expression_identity_changed\"}");
+        } else {
+            const auto m = device.runtime.snapshot().motion.state;
+            const bool occupied = device.stopRequested || device.bspYawStop.load() ||
+                device.behaviorVisualBusy || device.uiPage != Page::Face ||
+                device.runtime.behaviorIncompatible || device.manualActive() ||
+                device.pendingMotionTest != Device::MotionTestAction::None ||
+                (device.motionTest && (device.motionTest->workerActive() ||
+                    device.motionTest->state() == BspMotionTest::State::Preparing ||
+                    device.motionTest->state() == BspMotionTest::State::Running)) ||
+                m == MotionState::Moving || m == MotionState::Arming ||
+                (device.microphoneCapture && device.microphoneCapture->resourceBusy()) ||
+                (device.imageDisplay && device.imageDisplay->resourceBusy()) ||
+                (device.temporaryText && device.temporaryText->resourceBusy()) ||
+                device.notification.snapshot(millis()).active ||
+                device.conversationInteraction.state() != ConversationInteraction::State::Idle ||
+                (camera && camera->isBusy());
+            if (const char* error = device.runtime.requestBehavior(behavior, occupied)) {
+                char json[96];
+                snprintf(json, sizeof(json), "{\"error\":\"%s\"}", error);
+                return reply(request, 409, json);
+            }
+        }
+        return expressionReply(request, 202);
+    }
     esp_err_t audioVolumeStatus(httpd_req_t* request) {
         if (strchr(request->uri, '?')) return reply(request, 400, "{\"error\":\"invalid_volume\"}");
         auto lock = httpLock(device.mutex);
@@ -906,7 +980,9 @@ private:
             cJSON_Delete(root);
             return audioTestError(request, 503, "audio_test_unavailable");
         }
-        if (device.stopRequested || (device.microphoneCapture && device.microphoneCapture->resourceBusy()) ||
+        if (device.stopRequested ||
+            device.conversationInteraction.state() != ConversationInteraction::State::Idle ||
+            (device.microphoneCapture && device.microphoneCapture->resourceBusy()) ||
             (camera && camera->isBusy()) ||
             (device.imageDisplay && device.imageDisplay->resourceBusy())) {
             cJSON_Delete(root);
@@ -1128,7 +1204,8 @@ private:
             ready = device.audioTest->takeFileList(files);
             if (!ready) {
                 if (!device.audioTest->fileListRunning()) {
-                    if (device.audioTest->active() || device.audioTest->speakerBusy() ||
+                    if (device.runtime.behavior.busy() || device.behaviorVisualBusy ||
+                        device.audioTest->active() || device.audioTest->speakerBusy() ||
                         (device.microphoneCapture && device.microphoneCapture->resourceBusy()) ||
                         (device.imageDisplay && device.imageDisplay->resourceBusy()) ||
                         device.stopRequested || (camera && camera->isBusy()))
@@ -1388,25 +1465,34 @@ private:
         const auto action = test.action();
         const char* name = state == State::Preparing ? "preparing" :
             state == State::Running ? "running" : state == State::Complete ? "complete" :
+            state == State::Canceled ? "canceled" :
             state == State::Stopped ? "stopped" : state == State::Failed ? "failed" :
             state == State::Rejected ? "rejected" : state == State::Uncertain ? "uncertain" : "idle";
         const char* error = test.failure();
         if (requestId != test.requestId()) return busy(request);
-        const bool available = device.motionTestReady && !device.manualActive() &&
-            !device.stopRequested && !device.bspYawStop.load() &&
-            device.pendingMotionTest == Device::MotionTestAction::None &&
-            (state == State::Idle || state == State::Complete || state == State::Rejected);
-        char json[384];
+        const char* admissionError = device.bspAdmissionError();
+        const char* recoveryError = device.stopRecoveryError();
+        const bool available = !admissionError;
+        char json[768];
         snprintf(json, sizeof(json),
             "{\"bootId\":%lu,\"requestId\":%lu,\"admissionReady\":%s,\"directionReferenceReady\":%s,"
             "\"action\":\"%s\",\"state\":\"%s\",\"error\":%s%s%s,"
-            "\"gestureSubmitted\":%s,\"physicalResult\":\"unverified\"}",
+            "\"gestureSubmitted\":%s,\"physicalResult\":\"unverified\","
+            "\"stopLatched\":%s,\"stopEpoch\":%lu,\"recoveryAvailable\":%s,\"homeReady\":%s,\"uartReady\":%s,"
+            "\"railOffRequested\":%s,"
+            "\"admissionError\":%s%s%s,\"recoveryError\":%s%s%s}",
             static_cast<unsigned long>(device.runtime.snapshot().bootId),
             static_cast<unsigned long>(requestId), available ? "true" : "false",
             test.directionReferenceReady() ? "true" : "false",
             BspMotionTest::actionName(action), name, error ? "\"" : "",
             error ? error : "null", error ? "\"" : "",
-            test.gestureSubmitted() ? "true" : "false");
+            test.gestureSubmitted() ? "true" : "false",
+            test.stopLatched() ? "true" : "false", static_cast<unsigned long>(device.runtime.stopEpoch()),
+            recoveryError ? "false" : "true",
+            device.motionTestHomeReady ? "true" : "false", device.motionTestUartReady ? "true" : "false",
+            test.railOffRequested() ? "true" : "false",
+            admissionError ? "\"" : "", admissionError ? admissionError : "null", admissionError ? "\"" : "",
+            recoveryError ? "\"" : "", recoveryError ? recoveryError : "null", recoveryError ? "\"" : "");
         return reply(request, 200, json);
     }
 
@@ -1421,12 +1507,17 @@ private:
         const cJSON* speedField = root ? cJSON_GetObjectItemCaseSensitive(root, "speed") : nullptr;
         const char* const keys[] = {"action", value ? "value" : "speed", "speed"};
         const char* const xyKeys[] = {"action", "x", "y", "speed"};
+        const char* const recoveryKeys[] = {"action", "bootId", "requestId", "stopEpoch"};
         using Action = Device::MotionTestAction;
         Action action = Action::None;
         const bool validJson = cJSON_IsObject(root) && jsonEnd(end, body + length) &&
             cJSON_IsString(field) && field->valuestring;
         const bool moveXYRequest = validJson && !strcmp(field->valuestring, "move_xy");
-        const bool validKeys = validJson && (moveXYRequest ?
+        const bool recoveryRequest = validJson && !strcmp(field->valuestring, "reset_stop");
+        uint32_t recoveryBoot = 0, recoveryRequestId = 0, recoveryEpoch = 0;
+        const bool validKeys = validJson && (recoveryRequest ?
+            (exactKeys(root, recoveryKeys, 4) && unsignedField(root, "bootId", recoveryBoot) &&
+             unsignedField(root, "requestId", recoveryRequestId) && unsignedField(root, "stopEpoch", recoveryEpoch, 0)) : moveXYRequest ?
             exactKeys(root, xyKeys, 3 + (speedField != nullptr)) :
             exactKeys(root, keys, 1 + (value != nullptr) + (speedField != nullptr)));
         if (validKeys) {
@@ -1451,6 +1542,7 @@ private:
             else if (!strcmp(field->valuestring, "shake_no")) action = Action::ShakeNo;
             else if (!strcmp(field->valuestring, "dance")) action = Action::Dance;
             else if (!strcmp(field->valuestring, "grumpy_shake")) action = Action::GrumpyShake;
+            else if (recoveryRequest) action = Action::ResetStop;
         }
         std::optional<int> offset;
         std::optional<int> x, y;
@@ -1511,14 +1603,24 @@ private:
         auto deviceLock = httpLock(device.mutex);
         if (!deviceLock.owns_lock()) return busy(request);
         if (!device.motionTest) return reply(request, 503, "{\"error\":\"motion_test_unavailable\"}");
-        if (!device.motionTestReady || device.manualActive() || device.stopRequested ||
-            device.pendingMotionTest != Action::None)
-            return reply(request, 409, "{\"error\":\"motion_test_busy_or_unavailable\"}");
-        const bool reserved = action == Action::MoveXY ?
-            device.motionTest->reserveMoveXY(*x, *y, speed) : device.motionTest->reserve(action, offset, speed);
-        if (!reserved)
-            return reply(request, 409, "{\"error\":\"motion_test_busy_or_unavailable\"}");
-        device.pendingMotionTest = action;
+        const char* admissionError = nullptr;
+        if (recoveryRequest) admissionError = device.requestStopRecovery(recoveryBoot, recoveryRequestId, recoveryEpoch);
+        else {
+            admissionError = device.bspAdmissionError();
+            if (action == Action::HeadStop && admissionError &&
+                !strcmp(admissionError, "motion_recovery_failed")) admissionError = nullptr;
+            if (!admissionError) {
+                const bool reserved = action == Action::MoveXY ?
+                    device.motionTest->reserveMoveXY(*x, *y, speed) : device.motionTest->reserve(action, offset, speed);
+                if (!reserved) admissionError = "motion_controller_busy";
+                else device.pendingMotionTest = action;
+            }
+        }
+        if (admissionError) {
+            char failure[128];
+            snprintf(failure, sizeof(failure), "{\"error\":\"%s\"}", admissionError);
+            return reply(request, 409, failure);
+        }
         const uint32_t boot = device.runtime.snapshot().bootId;
         const uint32_t requestId = device.motionTest->requestId();
         if (remoteLog) {
@@ -1549,6 +1651,7 @@ private:
 #if defined(NETBOT_WIFI_LAB) && !defined(NETBOT_LESSON_EXAMPLES) && \
     !defined(NETBOT_MANUAL_AXIS_DIAGNOSTIC) && !defined(NETBOT_TWO_AXIS_TEST) && !defined(NETBOT_YAW_BENCH)
             if (pathIs(request->uri, "/api/debug/audio-test")) return audioTestState(request);
+            if (pathIs(request->uri, "/api/expressions")) return expressionState(request);
             if (pathIs(request->uri, "/api/audio/volume")) return audioVolumeStatus(request);
             if (pathIs(request->uri, "/api/debug/motion-test")) return motionTestState(request);
             if (pathIs(request->uri, "/api/debug/audio-files")) return audioFiles(request);
@@ -1608,6 +1711,15 @@ private:
         }
 #if defined(NETBOT_WIFI_LAB) && !defined(NETBOT_LESSON_EXAMPLES) && \
     !defined(NETBOT_MANUAL_AXIS_DIAGNOSTIC) && !defined(NETBOT_TWO_AXIS_TEST) && !defined(NETBOT_YAW_BENCH)
+        if (request->method == HTTP_POST && !pathIs(request->uri, "/api/stop") &&
+            !pathIs(request->uri, "/api/expressions/cancel") &&
+            !pathIs(request->uri, "/api/companion/presence") &&
+            !pathIs(request->uri, "/api/audio/volume")) {
+            auto lock = httpLock(device.mutex);
+            if (!lock.owns_lock()) return busy(request);
+            if (device.runtime.behavior.busy() || device.behaviorVisualBusy)
+                return reply(request, 409, "{\"error\":\"behavior_busy\"}");
+        }
         if (pathIs(request->uri, "/api/audio/play")) return speechUpload(request);
 #endif
         const bool configRoute = pathIs(request->uri, "/api/motion/config");
@@ -1639,6 +1751,8 @@ private:
 #if defined(NETBOT_WIFI_LAB) && !defined(NETBOT_LESSON_EXAMPLES) && \
     !defined(NETBOT_MANUAL_AXIS_DIAGNOSTIC) && !defined(NETBOT_TWO_AXIS_TEST) && !defined(NETBOT_YAW_BENCH)
         if (pathIs(request->uri, "/api/audio/cancel")) return speechCancel(request, body, read);
+        if (pathIs(request->uri, "/api/expressions")) return expressionRequest(request, body, read, false);
+        if (pathIs(request->uri, "/api/expressions/cancel")) return expressionRequest(request, body, read, true);
         if (pathIs(request->uri, "/api/audio/volume")) return setAudioVolume(request, body, read);
         if (pathIs(request->uri, "/api/conversation/visual")) return conversationVisual(request, body, read);
 #endif

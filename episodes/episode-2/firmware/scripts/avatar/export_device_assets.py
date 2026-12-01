@@ -1,4 +1,4 @@
-"""Goal: Build consistent avatar artwork for the firmware.
+"""Goal: Build consistent avatar artwork for the web UI and firmware.
 Responsibilities: Export approved frames and bounded interaction patches.
 How it works: Compose images and encode firmware patches as RGB565 arrays.
 """
@@ -11,15 +11,16 @@ from pathlib import Path
 import struct
 import sys
 
-from PIL import Image, ImageDraw, ImageFont, __version__ as PILLOW_VERSION
+from PIL import Image, ImageChops, ImageDraw, ImageFont, __version__ as PILLOW_VERSION
 
 from compose_keyframes import clear_eye_boxes, dark_components, overlay_eye_shapes, verify_only_eyes_changed
-from output_paths import export_artifacts
+from output_paths import PERSONALITY_CONCEPTS, export_artifacts
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "assets/avatar/keyframes/provisional"
 DEVICE = ROOT / "assets/avatar/stackchan"
-HEADER = ROOT / "usb-avatar/include/avatar_assets.h"
+WEB = ROOT / "src/RobotHub/StackChan.RobotHub/wwwroot/avatar"
+HEADER = ROOT / "src/firmware/usb-avatar/include/avatar_assets.h"
 EYE_PATCH = (104, 106, 216, 150)
 PETTING_ART = {
     "happy": ROOT / "assets/avatar/review/0.3.0-triple-petting-color-experiments/happy-c-combined.png",
@@ -49,6 +50,70 @@ INTERACTION_ART = {
 GRUMPY_SHAKE_OFFSETS = (0, -3, 3, -4, 4, -3, 3, 0)
 GRUMPY_SHAKE_FRAME_MS = 70
 CACHE = ROOT / ".cache/avatar-device-assets.json"
+PERSONALITY_REVIEW = ROOT / "assets/avatar/review/0.8.3-personality-expressions"
+PERSONALITY_FRAME_MS = 250
+
+
+def personality_sources():
+    inventory = json.loads((PERSONALITY_REVIEW / "ASSET-MANIFEST.json").read_text(encoding="utf-8-sig"))
+    candidates = {item["id"]: item for item in inventory["candidates"]}
+    selected = {}
+    for behavior, (identifier, names) in PERSONALITY_CONCEPTS.items():
+        candidate = candidates[identifier]
+        if candidate["category"] != behavior or len(candidate["frames"]) != len(names):
+            raise ValueError(f"Approved personality selection mismatch: {identifier}")
+        selected[behavior] = (candidate, names)
+    return selected
+
+
+def review_path(record):
+    path = (PERSONALITY_REVIEW / record["file"].replace("\\", "/")).resolve()
+    if not path.is_relative_to(PERSONALITY_REVIEW.resolve()):
+        raise ValueError("Personality source escapes the review collection.")
+    return path
+
+
+def make_personality_frames():
+    selected = {}
+    for behavior, (candidate, names) in personality_sources().items():
+        images, records = [], []
+        for frame, name in zip(candidate["frames"], names):
+            source = review_path(frame["candidate"])
+            preview = review_path(frame["device_preview"])
+            with Image.open(source) as high_resolution:
+                if high_resolution.size != (frame["candidate"]["width"], frame["candidate"]["height"]):
+                    raise ValueError(f"Personality source dimensions changed: {source.name}")
+            image = Image.open(preview).convert("RGB")
+            if image.size != (320, 240):
+                raise ValueError(f"Personality preview must be 320x240: {preview.name}")
+            outside = image.copy()
+            outside.paste((0, 0, 0), GRUMPY_FRAME_BOX)
+            if outside.getbbox():
+                raise ValueError(f"Personality artwork exceeds the avatar region: {preview.name}")
+            images.append(image)
+            records.append({
+                "behavior": behavior, "conceptId": candidate["id"], "concept": candidate["concept"],
+                "title": candidate["title"], "frame": frame["frame"], "expression": frame["expression"],
+                "sourceImage": source.relative_to(ROOT).as_posix(),
+                "sourceDimensions": [frame["candidate"]["width"], frame["candidate"]["height"]],
+                "sourceSha256": hashlib.sha256(source.read_bytes()).hexdigest(),
+                "sourcePreview": preview.relative_to(ROOT).as_posix(),
+                "productionFile": (DEVICE / "personality" / f"{name}.png").relative_to(ROOT).as_posix(),
+                "productionDimensions": list(image.size),
+                "sha256": hashlib.sha256(preview.read_bytes()).hexdigest(),
+            })
+        mouth_box = None
+        mouth = []
+        if len(images) == 2:
+            mouth_box = ImageChops.difference(*images).getbbox()
+            if list(mouth_box or ()) != candidate["device_frame_difference_bounds_exclusive"]:
+                raise ValueError(f"Approved paired-frame alignment changed: {behavior}")
+            mouth = [image.crop(mouth_box) for image in images]
+        selected[behavior] = {
+            "base": images[0].crop(GRUMPY_FRAME_BOX), "mouth": mouth,
+            "mouthBox": mouth_box, "records": records,
+        }
+    return selected
 
 
 def write_if_changed(path: Path, content: bytes) -> bool:
@@ -80,7 +145,11 @@ def export_fingerprint() -> str:
         SOURCE / "idle-neutral.png", SOURCE / "idle-blink.png", SOURCE / "complete.png",
         *PETTING_ART.values(), *(path for paths in MOTION_ART.values() for path in paths),
         LISTENING_SOURCE, *INTERACTION_ART.values(),
+        PERSONALITY_REVIEW / "ASSET-MANIFEST.json",
     ]
+    for candidate, _ in personality_sources().values():
+        for frame in candidate["frames"]:
+            inputs.extend(review_path(frame[key]) for key in ("candidate", "device_preview"))
     for path in inputs:
         digest.update(path.relative_to(ROOT).as_posix().encode("ascii"))
         digest.update(hashlib.sha256(path.read_bytes()).digest())
@@ -275,12 +344,14 @@ def main(force: bool = False) -> None:
     from preview_idle_motion import ANTENNA_TILT_DEGREES
 
     DEVICE.mkdir(parents=True, exist_ok=True)
+    WEB.mkdir(parents=True, exist_ok=True)
     HEADER.parent.mkdir(parents=True, exist_ok=True)
     frames = make_frames()
     header = ["#pragma once", "#include <stdint.h>", "#include <pgmspace.h>", ""]
     for name, image in frames.items():
         encoded = png_bytes(image)
         write_if_changed(DEVICE / f"{name}.png", encoded)
+        write_if_changed(WEB / f"{name}.png", encoded)
         if name == "sleep":
             continue  # Sleep and blink share the same flash data.
         values = rgb565(image)
@@ -310,6 +381,35 @@ def main(force: bool = False) -> None:
     append_image_array(header, "avatar_listening", [make_listening_patch()])
     for name, image in make_interaction_patches().items():
         append_image_array(header, f"avatar_interaction_{name}", [image])
+    personality = make_personality_frames()
+    personality_bytes = 0
+    for behavior, artwork in personality.items():
+        symbol = behavior.replace("-", "_")
+        append_image_array(header, f"avatar_personality_{symbol}_base", [artwork["base"]])
+        personality_bytes += artwork["base"].width * artwork["base"].height * 2
+        if artwork["mouth"]:
+            append_image_array(header, f"avatar_personality_{symbol}_mouth", artwork["mouth"])
+            x0, y0, x1, y1 = artwork["mouthBox"]
+            for key, value in zip(("x", "y", "width", "height"), (x0, y0, x1 - x0, y1 - y0)):
+                header.append(f"static constexpr int avatar_personality_{symbol}_{key} = {value};")
+            personality_bytes += (x1 - x0) * (y1 - y0) * 2 * len(artwork["mouth"])
+        for record in artwork["records"]:
+            write_if_changed(ROOT / record["productionFile"], (ROOT / record["sourcePreview"]).read_bytes())
+    header.append(f"static constexpr uint32_t avatar_personality_frame_ms = {PERSONALITY_FRAME_MS};")
+    selection = {
+        "approval": "Operator-selected six concepts, 2026-11-30; physical display acceptance pending.",
+        "sourceInventory": (PERSONALITY_REVIEW / "ASSET-MANIFEST.json").relative_to(ROOT).as_posix(),
+        "screen": [320, 240], "avatarBoxExclusive": list(GRUMPY_FRAME_BOX),
+        "embeddedRgb565Bytes": personality_bytes, "frameIntervalMs": PERSONALITY_FRAME_MS,
+        "animation": {
+            "dinosaur": "Closed/open only while the expression-owned WAV is playing; closed afterward.",
+            "dance": "Closed/open while Dance is active; musical notes use their separate side region.",
+        },
+        "frames": [record for artwork in personality.values() for record in artwork["records"]],
+        "mouthBoxesExclusive": {name: artwork["mouthBox"] for name, artwork in personality.items()
+                                if artwork["mouthBox"]},
+    }
+    write_if_changed(DEVICE / "personality/selection.json", (json.dumps(selection, indent=2) + "\n").encode("ascii"))
     header.extend([
         f"static constexpr uint32_t avatar_motion_frame_ms = {MOTION_FRAME_MS};",
         "static constexpr uint8_t avatar_motion_sequence[] = {"
@@ -327,6 +427,11 @@ def main(force: bool = False) -> None:
         "width": 320, "height": 240, "pixelFormat": "RGB565",
         "binaryByteOrder": "little-endian", "bytesPerFrame": 153600,
         "frames": list(frames), "physicalValidation": False,
+        "personality": {
+            "selection": "assets/avatar/stackchan/personality/selection.json",
+            "productionFrames": 8, "basePatch": [78, 20, 164, 188],
+            "embeddedRgb565Bytes": personality_bytes,
+        },
         "listening": {
             "source": LISTENING_SOURCE.relative_to(ROOT).as_posix(),
             "avatarPatch": {"x": 78, "y": 20, "width": 164, "height": 188},
@@ -385,7 +490,8 @@ def main(force: bool = False) -> None:
         "inputs": fingerprint, "outputs": output_hashes(),
     }, indent=2) + "\n").encode("ascii"))
     patch_bytes = sum(len(rgb565(image)) * 2 for images in patches.values() for image in images)
-    print(f"Exported nine PNG expressions and eight RGB565 flash frames; idle patches {patch_bytes} bytes.")
+    print(f"Exported nine legacy PNG expressions and eight approved personality frames; "
+          f"personality RGB565 {personality_bytes} bytes, idle patches {patch_bytes} bytes.")
 
 
 if __name__ == "__main__":

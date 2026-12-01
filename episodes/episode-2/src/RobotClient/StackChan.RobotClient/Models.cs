@@ -31,6 +31,14 @@ public sealed record BspMotionState([property: JsonRequired] uint BootId, [prope
     [property: JsonRequired] bool GestureSubmitted, [property: JsonRequired] string PhysicalResult)
 {
     public bool? DirectionReferenceReady { get; init; }
+    public bool? StopLatched { get; init; }
+    public uint? StopEpoch { get; init; }
+    public bool? RecoveryAvailable { get; init; }
+    public bool? HomeReady { get; init; }
+    public bool? UartReady { get; init; }
+    public bool? RailOffRequested { get; init; }
+    public string? AdmissionError { get; init; }
+    public string? RecoveryError { get; init; }
 }
 
 public sealed record RobotVersion(string FirmwareVersion, int ProtocolVersion);
