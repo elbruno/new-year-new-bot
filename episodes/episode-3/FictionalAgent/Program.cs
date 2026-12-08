@@ -16,7 +16,7 @@ Console.WriteLine("PASS: scripted agent/tool round trip (no model or device)");
 
 static string GetFictionalStatus() => "simulated: idle";
 
-sealed class ScriptedChatClient(string toolName) : IChatClient
+public sealed class ScriptedChatClient(string toolName) : IChatClient
 {
     public int Calls { get; private set; }
     public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default)

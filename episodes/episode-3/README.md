@@ -6,6 +6,15 @@ These independently written educational examples use fictional data. They do
 not connect to a real robot, mailbox, Work IQ tenant, or the Episode 02 app.
 They are not the application shown in a live demonstration.
 
+## Architecture
+
+The MCP client directly calls a local fictional tool server and applies a
+deterministic notification rule. Separately, a scripted chat client exercises
+an Agent Framework agent and its tool without a model. The Aspire example
+orchestrates a client and a fictional agent API, not the live demonstration's
+seven resources. Agent-driven tool selection and direct tool invocation are
+different approaches; neither example accesses actual work context.
+
 ## Six concepts and actual sample status
 
 1. **Copilot SDK v2:** [CopilotV2](CopilotV2/Program.cs) selects a spawned
@@ -16,10 +25,12 @@ They are not the application shown in a live demonstration.
 2. **Agent Framework:** [FictionalAgent](FictionalAgent/Program.cs) runs an
    `AIAgent.RunAsync` with instructions and a fictional function tool against a
    scripted in-memory chat client. Package: `Microsoft.Agents.AI` 1.28.0.
-   It makes no model call. The official `Microsoft.Agents.AI.GitHub.Copilot`
-   1.28.0 adapter depends on `GitHub.Copilot.SDK` 1.0.14; it is **not** a v2
-   adapter. Foundry is another possible provider, not exercised here. A v2
-   bridge is only a proposal; no such library or package is published here.
+   It makes no model call. The live-demo SDK v1 pairing used
+   `GitHub.Copilot.SDK` 1.0.34 and `Microsoft.Agents.AI.GitHub.Copilot`
+   1.28.0; the adapter declares SDK 1.0.14 as its minimum and is **not** a v2
+   adapter. This public sample does not exercise that adapter. Foundry is
+   another possible provider, not exercised here. A v2 bridge is only a
+   proposal; no such library or package is published here.
 3. **MCP server:** [RobotTools](RobotTools/Program.cs) provides stdio tools
    `get_robot_status`, `get_firmware_version`, and
    `get_available_robot_expressions`, plus `get_fictional_events`. Package:
@@ -34,11 +45,11 @@ They are not the application shown in a live demonstration.
    and calls its tools and evaluates fictional events with deterministic
    case-insensitive sender and subject checks. It is not a Work IQ client or
    a real email monitor; no LLM participates.
-6. **Aspire and observability:** no Episode 03 AppHost, discovery, health check,
-   or OpenTelemetry agent/tool trace example is included in this release.
-   See the independently runnable [Episode 02 Aspire sample](../episode-2/README.md)
-   and [Aspire documentation](https://aspire.dev/). It must not be interpreted
-   as an Episode 03 seven-resource topology or as evidence of these examples.
+6. **Aspire and observability:** [AspireDemo](AspireDemo/README.md) contains
+   a two-service AppHost, service discovery, health checks and OpenTelemetry
+   spans for the scripted agent and tool. The services and span relationships
+   were checked independently; the complete AppHost was not started in the
+   validation environment. It does not reproduce the live seven-resource app.
 
 ## Run the offline examples
 
@@ -46,6 +57,9 @@ Install [.NET SDK 11.0.100](https://dotnet.microsoft.com/download/dotnet/11.0)
 and run from `episodes/episode-3`:
 
 ```powershell
+dotnet build RobotTools
+dotnet build FictionalAgent
+dotnet build CopilotV2
 dotnet run --project RobotTools -- --self-test
 dotnet run --project FictionalAgent
 dotnet run --project CopilotV2
@@ -55,8 +69,15 @@ The first command launches a local stdio MCP child process and checks discovery,
 tool calls, validation, case-insensitive filters, and duplicate handling. The
 second checks the scripted agent/tool round trip. The last **does not start a
 runtime**. Restore requires access to NuGet unless dependencies are cached.
-The recorded checks used cached packages; a clean online restore was not
-verified because the NuGet API TLS connection failed in the test environment.
+All six projects were also restored into a clean package directory using only
+the existing local cache. An online restore was not attempted; a direct NuGet
+API TLS probe failed in the test environment.
+
+For Aspire prerequisites, package versions, configuration, build, run and
+observability instructions, see [AspireDemo](AspireDemo/README.md). No robot
+or cloud authentication is required for its fictional agent interaction.
+
+Explore [Episode 01](../episode-1/README.md) and [Episode 02](../episode-2/README.md).
 
 ## Optional Copilot v2 live example — untested
 

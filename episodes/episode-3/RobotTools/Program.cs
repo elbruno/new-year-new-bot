@@ -3,6 +3,7 @@
 // How it works: The client starts this executable in stdio server mode; no robot or mailbox is used.
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -60,7 +61,10 @@ if (args.Contains("--self-test"))
         || checks.Evaluate(new("case", "email", "TEAM@EXAMPLE.INVALID", "important update", false)).Disposition != "notify"
         || checks.Evaluate(new("other", "email", "team@example.invalid", "Routine", false)).Disposition != "ignore"
         || checks.Evaluate(new("unknown", "other", "", "", false)).Disposition != "invalid"
-        || checks.Evaluate(new("", "email", "team@example.invalid", "IMPORTANT", false)).Disposition != "invalid")
+        || checks.Evaluate(new("", "email", "team@example.invalid", "IMPORTANT", false)).Disposition != "invalid"
+        || NotificationEvaluator.IsValidDecision(new(true, "high", "email", "another-id", "Notice"), events[0])
+        || NotificationEvaluator.IsValidDecision(new(true, "low", "email", events[0].Id, "Notice"), events[0])
+        || NotificationEvaluator.IsValidDecision(new(true, "high", "email", events[0].Id, ""), events[0]))
         throw new InvalidOperationException("Synthetic notification checks failed.");
     Console.WriteLine("PASS: MCP discovery/calls and synthetic notification checks");
 }
@@ -75,7 +79,7 @@ public static class RobotTools
     public static string Firmware() => "simulated: 0.0.0";
 
     [McpServerTool(Name = "get_available_robot_expressions"), Description("Return fictional expression names.")]
-    public static string Expressions() => "neutral, attentive";
+    public static string Expressions() => "simulated: neutral, attentive";
 
     [McpServerTool(Name = "get_fictional_events"), Description("Return fictional email, meeting and routine events.")]
     public static string Events() => JsonSerializer.Serialize(new FictionalEvent[]
@@ -87,26 +91,43 @@ public static class RobotTools
 }
 
 public sealed record FictionalEvent(string Id, string Kind, string Sender, string Subject, bool Overdue);
-public sealed record ProactiveNotificationDecision(string EventId, string Disposition, string Reason);
+public sealed record ProactiveNotificationDecision(
+    [property: JsonRequired] bool ShouldNotify,
+    [property: JsonRequired] string Priority,
+    [property: JsonRequired] string Category,
+    [property: JsonRequired] string? NotificationId,
+    [property: JsonRequired] string Message);
+
+public sealed record EvaluationResult(string Disposition, string Reason);
 
 public sealed class NotificationEvaluator
 {
     // Per-process, bounded teaching example; not durable or safe across multiple instances.
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
-    public ProactiveNotificationDecision Evaluate(FictionalEvent item)
+    public EvaluationResult Evaluate(FictionalEvent item)
     {
         if (string.IsNullOrWhiteSpace(item.Id) || item.Id.Length > 80 || item.Subject is null || item.Subject.Length > 200
             || item.Sender is null || item.Sender.Length > 200 || item.Kind is not ("email" or "meeting"))
-            return new(item.Id ?? "", "invalid", "Invalid event fields");
-        if (_seen.Contains(item.Id)) return new(item.Id, "duplicate", "Already evaluated");
-        if (_seen.Count >= 100) return new(item.Id, "invalid", "Session capacity reached");
-        _seen.Add(item.Id);
+            return new("invalid", "Invalid event fields");
+        if (_seen.Contains(item.Id)) return new("duplicate", "Already evaluated");
+        if (_seen.Count >= 100) return new("invalid", "Session capacity reached");
         bool important = item.Kind == "email"
             && string.Equals(item.Sender, "team@example.invalid", StringComparison.OrdinalIgnoreCase)
             && item.Subject.Contains("IMPORTANT", StringComparison.OrdinalIgnoreCase);
         bool overdue = item.Kind == "meeting" && item.Overdue;
-        return important || overdue
-            ? new(item.Id, "notify", important ? "Important fictional email" : "Overdue fictional meeting")
-            : new(item.Id, "ignore", "Routine or unrecognized event");
+        var decision = important || overdue
+            ? new ProactiveNotificationDecision(true, "high", item.Kind, item.Id,
+                important ? "Important fictional email" : "Overdue fictional meeting")
+            : new ProactiveNotificationDecision(false, "none", item.Kind, null, "Routine or unrecognized event");
+        if (!IsValidDecision(decision, item)) return new("invalid", "Invalid structured decision");
+        _seen.Add(item.Id);
+        return new(decision.ShouldNotify ? "notify" : "ignore", decision.Message);
     }
+
+    public static bool IsValidDecision(ProactiveNotificationDecision decision, FictionalEvent item) =>
+        !string.IsNullOrWhiteSpace(decision.Message) && decision.Message.Length <= 200 &&
+        decision.Category == item.Kind && decision.Category is "email" or "meeting" &&
+        (decision.ShouldNotify
+            ? decision.Priority is "high" or "urgent" && decision.NotificationId == item.Id
+            : decision.Priority == "none" && decision.NotificationId is null);
 }
