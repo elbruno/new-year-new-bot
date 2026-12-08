@@ -71,11 +71,11 @@ Web Search through the remote agent, and GenAI observability.
 10:00 AM PST / 1:00 PM EST / 6:00 PM UTC / 7:00 PM CET.
 
 - [Register with Microsoft Reactor](https://developer.microsoft.com/en-us/reactor/events/27763/)
-- [Episode 3 learning resources](episodes/episode-3/README.md)
+- [Episode 3 examples and learning resources](episodes/episode-3/README.md)
 
-Episode 3 will explore tools, specialized agents, MCP, the GitHub Copilot SDK,
-and developer workflows. These are upcoming topics, not implemented
-capabilities claimed by the current public sample.
+Episode 3 explores agent tools, MCP and the GitHub Copilot SDK. The independent
+fictional examples include a local MCP round trip and a scripted agent; live
+Copilot and an Episode 3 Aspire topology are not validated or supplied.
 
 **Project hub:** [aka.ms/newyearnewbot](https://aka.ms/newyearnewbot)
 
