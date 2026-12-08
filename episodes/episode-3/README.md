@@ -2,18 +2,25 @@
 
 December 8, 2026 | [Microsoft Reactor event](https://developer.microsoft.com/en-us/reactor/events/27763/) | [Resources](LINKS.md)
 
-These independently written educational examples use fictional data. They do
-not connect to a real robot, mailbox, Work IQ tenant, or the Episode 02 app.
-They are not the application shown in a live demonstration.
+- [Episode 03 demo code map](DEMO-CODE-MAP.md)
+- [Current live-application source walkthrough](LiveWalkthrough/README.md)
+
+The six independently written educational examples use fictional data. They
+remain separate from the current live application and do not connect to a real
+robot, mailbox, or Work IQ tenant. `LiveWalkthrough` contains selected,
+authorized project-owned application source for the code walkthrough; it is
+not a standalone runnable project. Imported Work IQ source and code dependent
+on that import are not included.
 
 ## Architecture
 
-The MCP client directly calls a local fictional tool server and applies a
-deterministic notification rule. Separately, a scripted chat client exercises
-an Agent Framework agent and its tool without a model. The Aspire example
-orchestrates a client and a fictional agent API, not the live demonstration's
-seven resources. Agent-driven tool selection and direct tool invocation are
-different approaches; neither example accesses actual work context.
+The runnable MCP client directly calls a local fictional tool server and
+applies a deterministic notification rule. Separately, a scripted chat client
+exercises an Agent Framework agent and its tool without a model. The Aspire
+example orchestrates a client and a fictional agent API, not the live
+demonstration's seven resources. Agent-driven tool selection and direct tool
+invocation are different approaches; neither educational example accesses
+actual work context.
 
 ## Six concepts and actual sample status
 
