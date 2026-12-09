@@ -1,0 +1,101 @@
+<!doctype html>
+<!-- Goal: preview and download the series promos. Responsibilities: distinguish
+     animation from hardware footage. How: local MP4 players and opt-in official embeds. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ten seconds with StackChan | New Year, New Bot</title>
+  <style>
+    :root { color-scheme: dark; font: 100%/1.5 system-ui, sans-serif; background: #0e1923; color: #f7f3e8; }
+    * { box-sizing: border-box; }
+    body { max-width: 82rem; padding: 2rem clamp(1rem, 4vw, 4rem); margin: auto; }
+    a { color: #83e3d4; text-underline-offset: .2em; }
+    a:focus-visible, summary:focus-visible { outline: 3px solid #ffae75; outline-offset: 4px; }
+    header { margin: 3.5rem 0 2rem; }
+    .label { font: bold .8rem/1.5 ui-monospace, monospace; letter-spacing: .12em; color: #ffae75; }
+    h1 { font-size: clamp(2.4rem, 5vw, 4.5rem); line-height: 1.05; letter-spacing: -.05em; margin: .4rem 0 1rem; }
+    header > p { max-width: 44rem; }
+    main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1.3rem; align-items: start; }
+    article { border: 1px solid #40515c; border-radius: 1.2rem; overflow: hidden; background: #182630; }
+    video { display: block; width: 100%; aspect-ratio: 1; background: #0e1923; }
+    section { padding: 1.2rem; }
+    h2 { font-size: 1.55rem; line-height: 1.15; margin: .4rem 0 .65rem; }
+    p { margin: .6rem 0 1rem; color: #c6d3d9; }
+    .download { display: inline-block; background: #83e3d4; color: #102324; border-radius: .45rem; padding: .5rem 1rem; font-weight: 700; text-decoration: none; }
+    details { margin-top: 1.25rem; border-top: 1px solid #40515c; padding-top: .8rem; }
+    summary { cursor: pointer; font-weight: 600; }
+    iframe { display: block; width: 100%; aspect-ratio: 16 / 9; border: 0; margin-bottom: .6rem; }
+    footer { border-top: 1px solid #40515c; padding-top: 1rem; margin-top: 2.5rem; }
+  </style>
+</head>
+<body>
+  <nav aria-label="Series"><a href="../index.html">New Year, New Bot</a></nav>
+  <header>
+    <span class="label">THE TEN-SECOND SERIES</span>
+    <h1>Ten seconds with StackChan.</h1>
+    <p>Download an illustrated promo for X or LinkedIn, or open its camera cut to see the physical robot in the official recording. Each MP4 is square, silent, and captioned on screen.</p>
+  </header>
+  <main>
+    <article>
+      <video controls playsinline preload="metadata" poster="01-face-in-firmware.jpg" aria-label="Episode 1: a robot blinks, turns, and grins" src="01-face-in-firmware.mp4"></video>
+      <section>
+        <span class="label">01 / FIRMWARE</span>
+        <h2>Make a robot grin.</h2>
+        <p>A blink, a head turn, a grin. A few small movements give a desk robot a personality.</p>
+        <a class="download" href="01-face-in-firmware.mp4" download>Download MP4</a>
+        <details data-video="L-zaWiyjDEU" data-start="200">
+          <summary>Real camera cut &middot; 3:20&ndash;3:30</summary>
+          <p>StackChan turns in the hardware close-up.</p>
+          <a href="https://www.youtube.com/watch?v=L-zaWiyjDEU&amp;t=200s">Open Episode 1 at 3:20 on YouTube</a>
+        </details>
+      </section>
+    </article>
+    <article>
+      <video controls playsinline preload="metadata" poster="02-give-dotty-a-voice.jpg" aria-label="Episode 2: Dotty listens, thinks, and replies" src="02-give-dotty-a-voice.mp4"></video>
+      <section>
+        <span class="label">02 / VOICE</span>
+        <h2>Give Dotty a voice.</h2>
+        <p>Hold to record. Follow one voice turn from the robot to a .NET agent and back to the speaker.</p>
+        <a class="download" href="02-give-dotty-a-voice.mp4" download>Download MP4</a>
+        <details data-video="irya-9K08Po" data-start="516">
+          <summary>Real camera cut &middot; 8:36&ndash;8:46</summary>
+          <p>Watch the operator touch the bot during the live conversation demo.</p>
+          <a href="https://www.youtube.com/watch?v=irya-9K08Po&amp;t=516s">Open Episode 2 at 8:36 on YouTube</a>
+        </details>
+      </section>
+    </article>
+    <article>
+      <video controls playsinline preload="metadata" poster="03-which-ping-matters.jpg" aria-label="Episode 3: a simulated bot filters routine, overdue, and duplicate events" src="03-which-ping-matters.mp4"></video>
+      <section>
+        <span class="label">03 / AGENT TOOLS</span>
+        <h2>Which ping matters?</h2>
+        <p>A fictional MCP event demo: ignore routine mail, flag an overdue meeting, and skip the duplicate.</p>
+        <a class="download" href="03-which-ping-matters.mp4" download>Download MP4</a>
+        <details data-video="gkFLuQYKiZU" data-start="492">
+          <summary>Real camera cut &middot; 8:12&ndash;8:22</summary>
+          <p>See the illuminated desk bot alongside the console in the live application. The downloadable animation illustrates the separate, offline example.</p>
+          <a href="https://www.youtube.com/watch?v=gkFLuQYKiZU&amp;t=492s">Open Episode 3 at 8:12 on YouTube</a>
+        </details>
+      </section>
+    </article>
+  </main>
+  <footer><a href="https://github.com/elbruno/new-year-new-bot">Get the code</a> &middot; <a href="https://aka.ms/newyearnewbot">Explore the series</a></footer>
+  <script>
+    for (const cut of document.querySelectorAll("details[data-video]")) {
+      cut.addEventListener("toggle", () => {
+        const existing = cut.querySelector("iframe");
+        if (!cut.open) { existing?.remove(); return; }
+        if (existing) return;
+        const player = document.createElement("iframe");
+        const start = Number(cut.dataset.start);
+        player.src = `https://www.youtube-nocookie.com/embed/${cut.dataset.video}?start=${start}&end=${start + 10}`;
+        player.title = cut.querySelector("a").textContent;
+        player.referrerPolicy = "strict-origin-when-cross-origin";
+        player.allowFullscreen = true;
+        cut.querySelector("a").before(player);
+      });
+    }
+  </script>
+</body>
+</html>
